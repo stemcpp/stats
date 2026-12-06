@@ -1468,6 +1468,81 @@ void dump_reference() {
     print_vec("HALTON", hnet);
 }
 
+void test_kde_ecdf_kendall_detrend_outliers() {
+    using namespace keel;
+    namespace st = stem::stats;
+
+    // 1. weighted_midranks & kendall_tau_b
+    const f64 rx[4] = {10.0, 20.0, 20.0, 30.0};
+    const f64 rw[4] = {1.0, 2.0, 2.0, 1.0};
+    f64 rout[4]{};
+    check(st::weighted_midranks(rx, rw, rout).is_ok(), "weighted_midranks ok");
+    check_near(rout[0], 1.0, 1e-12, "wmidrank[0]");
+    check_near(rout[1], 3.5, 1e-12, "wmidrank[1]");
+    check_near(rout[2], 3.5, 1e-12, "wmidrank[2]");
+    check_near(rout[3], 6.0, 1e-12, "wmidrank[3]");
+
+    const f64 ky[4] = {1.0, 2.0, 3.0, 4.0};
+    check_near(st::kendall_tau_b(ky, ky), 1.0, 1e-14, "kendall_tau_b self");
+    const f64 ky_rev[4] = {4.0, 3.0, 2.0, 1.0};
+    check_near(st::kendall_tau_b(ky, ky_rev), -1.0, 1e-14, "kendall_tau_b rev");
+
+    // 2. ksdensity_1d (PDF + CDF + ICDF roundtrip)
+    const f64 kx[8] = {-2.0, -1.0, -0.5, -0.1, 0.1, 0.5, 1.0, 2.0};
+    const f64 qpts[3] = {-1.0, 0.0, 1.0};
+    auto kd_pdf = st::ksdensity_1d(kx, {}, qpts, usize{0}, 0.0, st::KsKernel::Normal, st::KsMode::Pdf);
+    check(kd_pdf.is_ok(), "ksdensity_1d pdf ok");
+    check(kd_pdf->f[1] > kd_pdf->f[0], "ksdensity_1d peak at 0");
+    check_near(kd_pdf->f[0], kd_pdf->f[2], 1e-14, "ksdensity_1d symmetric");
+
+    auto kd_cdf = st::ksdensity_1d(kx, {}, qpts, usize{0}, kd_pdf->bandwidth, st::KsKernel::Normal,
+                                   st::KsMode::Cdf);
+    check(kd_cdf.is_ok(), "ksdensity_1d cdf ok");
+    check_near(kd_cdf->f[1], 0.5, 1e-14, "ksdensity_1d cdf(0)=0.5");
+
+    const f64 probs[1] = {kd_cdf->f[2]};
+    auto kd_icdf = st::ksdensity_1d(kx, {}, probs, usize{0}, kd_pdf->bandwidth,
+                                    st::KsKernel::Normal, st::KsMode::Icdf);
+    check(kd_icdf.is_ok(), "ksdensity_1d icdf ok");
+    check_near(kd_icdf->f[0], 1.0, 1e-5, "ksdensity_1d icdf roundtrip");
+
+    // 3. ecdf_1d + ecdfhist_1d
+    const f64 ey[5] = {1.0, 2.0, 2.0, 4.0, 5.0};
+    auto ec = st::ecdf_1d(ey, {}, st::EcdfMode::Cdf, 0.05, true);
+    check(ec.is_ok(), "ecdf_1d ok");
+    check(ec->f.size() == usize{5}, "ecdf_1d distinct steps + 1");
+    check_near(ec->f[0], 0.0, 1e-15, "ecdf f[0]=0");
+    check_near(ec->f[2], 0.6, 1e-15, "ecdf f at x=2");
+    check_near(ec->f[4], 1.0, 1e-15, "ecdf f[last]=1");
+    check(keel::is_nan(ec->flo[0]) && keel::is_nan(ec->flo[4]), "ecdf end bounds NaN");
+
+    f64 hn[2]{}, hc[2]{};
+    check(st::ecdfhist_1d(ec->f.as_ref(), ec->x.as_ref(), usize{2}, hn, hc).is_ok(),
+          "ecdfhist_1d ok");
+    check_near((hn[0] + hn[1]) * 2.0, 1.0, 1e-14, "ecdfhist density integral = 1");
+
+    // 4. detect_outliers_1d + detect_moving_outliers_1d
+    const f64 ox[7] = {1.0, 1.1, 0.9, 100.0, 1.0, 1.05, 0.95};
+    u8 omask[7]{};
+    auto ob = st::detect_outliers_1d(ox, st::OutlierMethod::Median, 3.0, 0.0, 100.0, omask);
+    check(ob.is_ok(), "detect_outliers_1d median ok");
+    check(omask[3] == u8{1} && omask[0] == u8{0}, "detect_outliers_1d spike flagged");
+
+    u8 mmask[7]{};
+    check(st::detect_moving_outliers_1d(ox, true, 3.0, i64{2}, i64{2}, {}, 0.0, 0.0, false, mmask)
+              .is_ok(),
+          "detect_moving_outliers_1d ok");
+    check(mmask[3] == u8{1} && mmask[1] == u8{0}, "detect_moving_outliers_1d spike flagged");
+
+    // 5. detrend_1d (linear trend -> exact zero residual)
+    const f64 dy[6] = {3.0, 5.0, 7.0, 9.0, 11.0, 13.0};
+    f64 dout[6]{};
+    check(st::detrend_1d(dy, {}, i32{1}, {}, false, false, true, dout).is_ok(), "detrend_1d ok");
+    for (usize i = usize{0}; i < usize{6}; ++i) {
+        check_near(dout[i], 0.0, 1e-12, "detrend_1d linear zero residual");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1486,6 +1561,7 @@ int main(int argc, char** argv) {
     test_mvdist_robust_canon_multcompare();
     test_ranks_outliers_smoothing_qmc_kmeans();
     test_hardening_regressions();
+    test_kde_ecdf_kendall_detrend_outliers();
     if (g_failures == 0) {
         keel::println("ALL stem::stats TESTS PASSED");
         return 0;

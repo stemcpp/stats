@@ -118,6 +118,7 @@ add_library(stem_stats STATIC
     src/fit_extra.cpp
     src/robust_canon.cpp
     src/stats_extra.cpp
+    src/density_detrend_outlier.cpp
 )
 add_library(stem::stats ALIAS stem_stats)
 

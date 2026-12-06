@@ -1086,4 +1086,109 @@ struct OutlierBounds {
     return kmeans_lloyd(x, 100, centroids, out_idx, out_sumd, alloc);
 }
 
+// ============================================================================
+// Weighted Ranks, Kendall Tau-b, 1-D KDE, Empirical CDF, Outlier Rules & Detrend
+// ============================================================================
+
+/// Weighted average midranks for `x` with non-negative `weights` (`weights.empty()` -> unweighted `tiedrank`).
+/// If any `x[i]` is `NaN`, fills `out_ranks[0..x.size())` with `NaN`.
+[[nodiscard]] Error weighted_midranks(ArrayRef<f64> x, ArrayRef<f64> weights,
+                                      MutArrayRef<f64> out_ranks, Allocator* alloc = nullptr);
+
+/// Weighted or unweighted (`weights.empty()`) Kendall's tau-b rank correlation in `O(n^2)`.
+/// Returns `NaN` if `x.size() != y.size()`, `x.size() < 2`, any input is `NaN`, or variance is zero.
+[[nodiscard]] f64 kendall_tau_b(ArrayRef<f64> x, ArrayRef<f64> y,
+                                ArrayRef<f64> weights = {}) noexcept;
+
+enum class KsKernel : u8 {
+    Normal = 0,
+    Box = 1,
+    Triangle = 2,
+    Epanechnikov = 3,
+};
+
+enum class KsMode : u8 {
+    Pdf = 0,
+    Cdf = 1,
+    Survivor = 2,
+    CumHazard = 3,
+    Icdf = 4,
+};
+
+struct KsDensityResult {
+    Array<f64> f;
+    Array<f64> xi;
+    f64 bandwidth = 0.0;
+
+    KsDensityResult() noexcept = default;
+    explicit KsDensityResult(Allocator* alloc) noexcept : f(alloc), xi(alloc) {}
+};
+
+/// 1-D kernel density / CDF / survivor / cumulative-hazard / inverse-CDF estimator.
+/// - `weights`: empty (uniform) or length `x.size()`.
+/// - `query_pts`: explicit evaluation grid, or empty to auto-generate `num_points` (default 100 if 0).
+/// - `bw_user`: positive bandwidth, or `<= 0` / `NaN` for normal-reference MAD/IQR rule.
+/// - `support_lo`, `support_hi`: pass `-Inf` / `+Inf` for unbounded; when bounded, `reflection_boundary`
+///   selects reflection (`true`) vs log-transform (`false`).
+[[nodiscard]] Result<KsDensityResult> ksdensity_1d(
+    ArrayRef<f64> x, ArrayRef<f64> weights, ArrayRef<f64> query_pts, usize num_points, f64 bw_user,
+    KsKernel kernel = KsKernel::Normal, KsMode mode = KsMode::Pdf,
+    f64 support_lo = -Limits<f64>::infinity(), f64 support_hi = Limits<f64>::infinity(),
+    bool reflection_boundary = false, Allocator* alloc = nullptr);
+
+enum class EcdfMode : u8 {
+    Cdf = 0,
+    Survivor = 1,
+    CumHazard = 2,
+};
+
+struct EcdfResult {
+    Array<f64> f;
+    Array<f64> x;
+    Array<f64> flo;
+    Array<f64> fup;
+
+    EcdfResult() noexcept = default;
+    explicit EcdfResult(Allocator* alloc) noexcept : f(alloc), x(alloc), flo(alloc), fup(alloc) {}
+};
+
+/// Empirical CDF, survivor function, or Nelson-Aalen cumulative hazard with optional frequency weights
+/// (`freq` empty or length `y.size()`; `NaN` and zero-weight entries skipped) and Wald confidence bounds.
+[[nodiscard]] Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq = {},
+                                         EcdfMode mode = EcdfMode::Cdf, f64 alpha = 0.05,
+                                         bool want_bounds = false, Allocator* alloc = nullptr);
+
+/// Convert step-function `(f, x)` output of `ecdf_1d` into an `num_bins`-bin probability density histogram.
+[[nodiscard]] Error ecdfhist_1d(ArrayRef<f64> f, ArrayRef<f64> x, usize num_bins,
+                                MutArrayRef<f64> out_n, MutArrayRef<f64> out_centers) noexcept;
+
+enum class OutlierMethod : u8 {
+    Median = 0,
+    Mean = 1,
+    Quartiles = 2,
+    Percentiles = 3,
+};
+
+/// Static 1-D outlier detection (`Median` scaled MAD, `Mean` sample std, `Quartiles` `[Q1 - k*IQR, Q3 + k*IQR]`,
+/// or `Percentiles` `[P(lo_pct), P(hi_pct)]`). `NaN` entries are never marked as outliers (`0` in `out_mask`).
+[[nodiscard]] Result<OutlierBounds> detect_outliers_1d(ArrayRef<f64> x, OutlierMethod method,
+                                                       f64 threshold_factor, f64 lo_pct, f64 hi_pct,
+                                                       MutArrayRef<u8> out_mask,
+                                                       Allocator* alloc = nullptr);
+
+/// Moving-window 1-D outlier detection (`is_median == true` -> local median + scaled MAD; `false` -> local mean + std).
+/// Supports index half-windows `[hb, hf]` when `sample_pts.empty()` or abscissa spans `[hb_span, hf_span]` otherwise.
+[[nodiscard]] Error detect_moving_outliers_1d(
+    ArrayRef<f64> x, bool is_median, f64 threshold_factor, i64 hb, i64 hf,
+    ArrayRef<f64> sample_pts, f64 hb_span, f64 hf_span, bool two_elem_win,
+    MutArrayRef<u8> out_mask, MutArrayRef<f64> out_center = {}, MutArrayRef<f64> out_lo = {},
+    MutArrayRef<f64> out_hi = {}, Allocator* alloc = nullptr);
+
+/// 1-D polynomial or piecewise polynomial trend removal (`degree >= 0`), supporting `omit_nan`,
+/// non-uniform `sample_pts_zeroed` (shifted so `sample_pts_zeroed[0] == 0`), interior `knots_sorted`,
+/// and continuous (`true`) vs discontinuous segment-wise (`false`) least-squares designs.
+[[nodiscard]] Error detrend_1d(ArrayRef<f64> src, ArrayRef<f64> sample_pts_zeroed, i32 degree,
+                               ArrayRef<f64> knots_sorted, bool has_explicit_bp, bool omit_nan,
+                               bool continuous, MutArrayRef<f64> dst, Allocator* alloc = nullptr);
+
 } // namespace stem::stats
