@@ -1132,4 +1132,124 @@ Error detrend_1d(ArrayRef<f64> src, ArrayRef<f64> sample_pts_zeroed, i32 degree,
     return Error::ok();
 }
 
+Error fill_missing_1d(MutArrayRef<f64> x, FillMissingMethod method, f64 const_val,
+                      ArrayRef<f64> sample_pts, Allocator* alloc) {
+    const usize len = x.size();
+    if (!sample_pts.empty() && sample_pts.size() != len) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (len == usize{0}) return Error::ok();
+
+    auto is_missing = [&](usize i) { return keel::is_nan(x[i]); };
+    auto s_at = [&](usize i) {
+        return !sample_pts.empty() ? sample_pts[i] : keel::as<f64>(i + usize{1});
+    };
+
+    switch (method) {
+        case FillMissingMethod::Constant: {
+            for (usize i = usize{0}; i < len; ++i) {
+                if (is_missing(i)) x[i] = const_val;
+            }
+            return Error::ok();
+        }
+        case FillMissingMethod::Previous: {
+            f64 last_good = keel::Limits<f64>::quiet_nan();
+            bool have = false;
+            for (usize i = usize{0}; i < len; ++i) {
+                if (!is_missing(i)) {
+                    last_good = x[i];
+                    have = true;
+                } else if (have) {
+                    x[i] = last_good;
+                }
+            }
+            return Error::ok();
+        }
+        case FillMissingMethod::Next: {
+            f64 next_good = keel::Limits<f64>::quiet_nan();
+            bool have = false;
+            for (usize ii = len; ii-- > usize{0};) {
+                if (!is_missing(ii)) {
+                    next_good = x[ii];
+                    have = true;
+                } else if (have) {
+                    x[ii] = next_good;
+                }
+            }
+            return Error::ok();
+        }
+        case FillMissingMethod::Nearest: {
+            keel::ArenaTemp scratch = keel::get_scratch(alloc);
+            Array<usize> good_idx(scratch.allocator());
+            good_idx.reserve(len);
+            for (usize i = usize{0}; i < len; ++i) {
+                if (!is_missing(i)) good_idx.push_back(i);
+            }
+            if (good_idx.empty()) return Error::ok();
+            usize k = usize{0};
+            for (usize i = usize{0}; i < len; ++i) {
+                if (!is_missing(i)) continue;
+                while (k < good_idx.size() && good_idx[k] <= i) ++k;
+                const bool has_next = (k < good_idx.size());
+                const bool has_prev = (k > usize{0});
+                if (!has_prev) {
+                    x[i] = x[good_idx[k]];
+                    continue;
+                }
+                if (!has_next) {
+                    x[i] = x[good_idx[k - usize{1}]];
+                    continue;
+                }
+                const usize pi = good_idx[k - usize{1}];
+                const usize ni = good_idx[k];
+                x[i] = ((s_at(i) - s_at(pi)) < (s_at(ni) - s_at(i))) ? x[pi] : x[ni];
+            }
+            return Error::ok();
+        }
+        case FillMissingMethod::Linear: {
+            keel::ArenaTemp scratch = keel::get_scratch(alloc);
+            Array<usize> good_idx(scratch.allocator());
+            good_idx.reserve(len);
+            for (usize i = usize{0}; i < len; ++i) {
+                if (!is_missing(i)) good_idx.push_back(i);
+            }
+            const usize g = good_idx.size();
+            if (g == usize{0}) return Error::ok();
+            for (usize k = usize{0}; k + usize{1} < g; ++k) {
+                const usize a = good_idx[k];
+                const usize b = good_idx[k + usize{1}];
+                if (b == a + usize{1}) continue;
+                const f64 va = x[a];
+                const f64 vb = x[b];
+                const f64 slope = (vb - va) / (s_at(b) - s_at(a));
+                for (usize j = a + usize{1}; j < b; ++j) {
+                    x[j] = va + slope * (s_at(j) - s_at(a));
+                }
+            }
+            if (g < usize{2}) return Error::ok();
+            if (good_idx.front() > usize{0}) {
+                const usize a = good_idx[0];
+                const usize b = good_idx[1];
+                const f64 va = x[a];
+                const f64 slope = (x[b] - va) / (s_at(b) - s_at(a));
+                for (usize i = usize{0}; i < a; ++i) {
+                    x[i] = va - slope * (s_at(a) - s_at(i));
+                }
+            }
+            if (good_idx.back() + usize{1} < len) {
+                const usize a = good_idx[g - usize{2}];
+                const usize b = good_idx[g - usize{1}];
+                const f64 vb = x[b];
+                const f64 slope = (vb - x[a]) / (s_at(b) - s_at(a));
+                for (usize i = b + usize{1}; i < len; ++i) {
+                    x[i] = vb + slope * (s_at(i) - s_at(b));
+                }
+            }
+            return Error::ok();
+        }
+        default:
+            return Error{ErrorCode::InvalidArgument};
+    }
+}
+
 } // namespace stem::stats

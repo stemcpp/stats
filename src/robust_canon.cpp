@@ -650,6 +650,256 @@ Error partialcorri(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> o
     return Error::ok();
 }
 
+namespace {
+
+f64 pearson_on_residuals(const f64* a, const f64* b, usize m) noexcept {
+    if (m == 0) return Limits<f64>::quiet_nan();
+    f64 ma = 0.0;
+    f64 mb = 0.0;
+    for (usize k = 0; k < m; ++k) {
+        ma += a[k];
+        mb += b[k];
+    }
+    ma /= as<f64>(m);
+    mb /= as<f64>(m);
+    f64 sab = 0.0;
+    f64 saa = 0.0;
+    f64 sbb = 0.0;
+    for (usize k = 0; k < m; ++k) {
+        const f64 da = a[k] - ma;
+        const f64 db = b[k] - mb;
+        sab += da * db;
+        saa += da * da;
+        sbb += db * db;
+    }
+    if (saa <= 0.0 || sbb <= 0.0) return Limits<f64>::quiet_nan();
+    return sab / keel::sqrt(saa * sbb);
+}
+
+} // namespace
+
+Error partialcorr_xyz(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> out_r,
+                      Allocator* alloc) {
+    const usize m = x.rows();
+    const usize px = x.cols();
+    const usize py = y.cols();
+    const usize pz = z.empty() ? 0u : z.cols();
+    if (y.rows() != m || (!z.empty() && z.rows() != m) || out_r.rows() != px ||
+        out_r.cols() != py) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (px == 0 || py == 0) return Error::ok();
+    if (m == 0) {
+        for (usize j = 0; j < py; ++j)
+            for (usize i = 0; i < px; ++i)
+                out_r(i, j) = Limits<f64>::quiet_nan();
+        return Error::ok();
+    }
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    const usize pz1 = pz + 1u;
+    Array<f64> zf(m * pz1, 0.0, sa);
+    for (usize i = 0; i < m; ++i) zf[i] = 1.0;
+    for (usize j = 0; j < pz; ++j) {
+        for (usize i = 0; i < m; ++i) {
+            zf[i + (j + 1u) * m] = z(i, j);
+        }
+    }
+
+    Array<f64> mm(pz1 * pz1, 0.0, sa);
+    for (usize i = 0; i < pz1; ++i) {
+        for (usize j = 0; j < pz1; ++j) {
+            f64 s = 0.0;
+            for (usize k = 0; k < m; ++k) {
+                s += zf[k + i * m] * zf[k + j * m];
+            }
+            mm[i + j * pz1] = s;
+        }
+    }
+
+    Array<f64> x_res(m * px, 0.0, sa);
+    Array<f64> y_res(m * py, 0.0, sa);
+    for (usize col = 0; col < px; ++col) {
+        residualise_col(zf.data(), m, pz1, mm.data(), x.data() + col * m,
+                        x_res.data() + col * m, sa);
+    }
+    for (usize col = 0; col < py; ++col) {
+        residualise_col(zf.data(), m, pz1, mm.data(), y.data() + col * m,
+                        y_res.data() + col * m, sa);
+    }
+    for (usize j = 0; j < py; ++j) {
+        for (usize i = 0; i < px; ++i) {
+            out_r(i, j) = pearson_on_residuals(x_res.data() + i * m, y_res.data() + j * m, m);
+        }
+    }
+    return Error::ok();
+}
+
+Error partialcorr_xx(MatRef<f64> x, MutMatRef<f64> out_r, Allocator* alloc) {
+    const usize m = x.rows();
+    const usize p = x.cols();
+    if (out_r.rows() != p || out_r.cols() != p) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    for (usize j = 0; j < p; ++j) {
+        for (usize i = 0; i < p; ++i) {
+            out_r(i, j) = (i == j) ? 1.0 : 0.0;
+        }
+    }
+    if (p < 2 || m < 2) return Error::ok();
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    const usize pc = p - 1u;
+    Array<f64> c_mat(m * pc, 0.0, sa);
+    Array<f64> mm(pc * pc, 0.0, sa);
+    Array<f64> ri(m, 0.0, sa);
+    Array<f64> rj(m, 0.0, sa);
+
+    for (usize i = 0; i < p; ++i) {
+        for (usize j = i + 1u; j < p; ++j) {
+            fill(c_mat.begin(), c_mat.end(), 0.0);
+            for (usize k = 0; k < m; ++k) c_mat[k] = 1.0;
+            usize cidx = 1u;
+            for (usize k = 0; k < p; ++k) {
+                if (k == i || k == j) continue;
+                for (usize r = 0; r < m; ++r) {
+                    c_mat[r + cidx * m] = x(r, k);
+                }
+                ++cidx;
+            }
+            fill(mm.begin(), mm.end(), 0.0);
+            for (usize a = 0; a < pc; ++a) {
+                for (usize b = 0; b < pc; ++b) {
+                    f64 s = 0.0;
+                    for (usize k = 0; k < m; ++k) {
+                        s += c_mat[k + a * m] * c_mat[k + b * m];
+                    }
+                    mm[a + b * pc] = s;
+                }
+            }
+            residualise_col(c_mat.data(), m, pc, mm.data(), x.data() + i * m, ri.data(), sa);
+            residualise_col(c_mat.data(), m, pc, mm.data(), x.data() + j * m, rj.data(), sa);
+            const f64 rij = pearson_on_residuals(ri.data(), rj.data(), m);
+            out_r(i, j) = rij;
+            out_r(j, i) = rij;
+        }
+    }
+    return Error::ok();
+}
+
+usize centered_rank(MatRef<f64> z, Allocator* alloc) {
+    const usize m = z.rows();
+    const usize pz = z.cols();
+    if (m < 2 || pz == 0) return 0u;
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    Array<f64> a(m * pz, 0.0, sa);
+    f64 max_norm = 0.0;
+    for (usize j = 0; j < pz; ++j) {
+        f64 mean_v = 0.0;
+        for (usize i = 0; i < m; ++i) mean_v += z(i, j);
+        mean_v /= as<f64>(m);
+        f64 col_norm2 = 0.0;
+        for (usize i = 0; i < m; ++i) {
+            const f64 d = z(i, j) - mean_v;
+            a[i + j * m] = d;
+            col_norm2 += d * d;
+        }
+        max_norm = max(max_norm, keel::sqrt(col_norm2));
+    }
+    if (max_norm == 0.0) return 0u;
+    const f64 tol = as<f64>(max(m, pz)) * Limits<f64>::kEpsilon * max_norm;
+    usize rnk = 0u;
+    Array<u8> used(pz, u8{0}, sa);
+    const usize limit = min(m, pz);
+    for (usize step = 0; step < limit; ++step) {
+        usize best_col = 0u;
+        f64 best_norm = -1.0;
+        for (usize j = 0; j < pz; ++j) {
+            if (used[j]) continue;
+            f64 s = 0.0;
+            for (usize i = 0; i < m; ++i) s += a[i + j * m] * a[i + j * m];
+            const f64 nrm = keel::sqrt(s);
+            if (nrm > best_norm) {
+                best_norm = nrm;
+                best_col = j;
+            }
+        }
+        if (best_norm <= tol) break;
+        used[best_col] = 1u;
+        ++rnk;
+        for (usize i = 0; i < m; ++i) a[i + best_col * m] /= best_norm;
+        for (usize j = 0; j < pz; ++j) {
+            if (used[j]) continue;
+            f64 dot = 0.0;
+            for (usize i = 0; i < m; ++i) dot += a[i + best_col * m] * a[i + j * m];
+            for (usize i = 0; i < m; ++i) a[i + j * m] -= dot * a[i + best_col * m];
+        }
+    }
+    return rnk;
+}
+
+Error corr_xy_matrix(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_r, Allocator* alloc) {
+    const usize n = x.rows();
+    const usize p = x.cols();
+    const usize q = y.cols();
+    if (y.rows() != n || out_r.rows() != p || out_r.cols() != q) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (p == 0 || q == 0) return Error::ok();
+    if (n == 0) {
+        for (usize j = 0; j < q; ++j)
+            for (usize i = 0; i < p; ++i)
+                out_r(i, j) = Limits<f64>::quiet_nan();
+        return Error::ok();
+    }
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    Array<f64> mx(p, 0.0, sa);
+    Array<f64> my(q, 0.0, sa);
+    Array<f64> nrm_x(p, 0.0, sa);
+    Array<f64> nrm_y(q, 0.0, sa);
+    for (usize i = 0; i < p; ++i) {
+        f64 s = 0.0;
+        for (usize r = 0; r < n; ++r) s += x(r, i);
+        mx[i] = s / as<f64>(n);
+    }
+    for (usize j = 0; j < q; ++j) {
+        f64 s = 0.0;
+        for (usize r = 0; r < n; ++r) s += y(r, j);
+        my[j] = s / as<f64>(n);
+    }
+    for (usize i = 0; i < p; ++i) {
+        f64 ss = 0.0;
+        for (usize r = 0; r < n; ++r) {
+            const f64 d = x(r, i) - mx[i];
+            ss += d * d;
+        }
+        nrm_x[i] = keel::sqrt(ss);
+    }
+    for (usize j = 0; j < q; ++j) {
+        f64 ss = 0.0;
+        for (usize r = 0; r < n; ++r) {
+            const f64 d = y(r, j) - my[j];
+            ss += d * d;
+        }
+        nrm_y[j] = keel::sqrt(ss);
+    }
+    for (usize j = 0; j < q; ++j) {
+        for (usize i = 0; i < p; ++i) {
+            f64 s = 0.0;
+            for (usize r = 0; r < n; ++r) {
+                s += (x(r, i) - mx[i]) * (y(r, j) - my[j]);
+            }
+            const f64 denom = nrm_x[i] * nrm_y[j];
+            out_r(i, j) = (denom > 0.0) ? (s / denom) : Limits<f64>::quiet_nan();
+        }
+    }
+    return Error::ok();
+}
+
 Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f64> out_b,
                 MutArrayRef<f64> out_r, Allocator* alloc) {
     const usize n = x.rows();

@@ -450,4 +450,185 @@ Error silhouette(MatRef<f64> x, ArrayRef<i32> labels, DistanceMetric metric, f64
     return Error::ok();
 }
 
+f64 eval_calinski_harabasz(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k, Allocator* alloc) {
+    const usize n = x.rows();
+    const usize d = x.cols();
+    if (d == 0 || labels_0based.size() < n || k <= 1 || as<usize>(k) >= n) {
+        return Limits<f64>::quiet_nan();
+    }
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    Array<f64> grand(d, 0.0, sa);
+    for (usize j = 0; j < d; ++j) {
+        f64 s = 0.0;
+        for (usize i = 0; i < n; ++i) s += x(i, j);
+        grand[j] = s / as<f64>(n);
+    }
+    const usize ku = as<usize>(k);
+    Array<usize> cnt(ku, usize{0}, sa);
+    Array<f64> cent(ku * d, 0.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        const i32 c = labels_0based[i];
+        if (c < 0 || c >= k) continue;
+        const usize cu = as<usize>(c);
+        cnt[cu] += usize{1};
+        for (usize j = 0; j < d; ++j) {
+            cent[cu * d + j] += x(i, j);
+        }
+    }
+    usize non_empty = 0;
+    for (usize c = 0; c < ku; ++c) {
+        if (cnt[c] > 0) {
+            ++non_empty;
+            const f64 inv_cnt = 1.0 / as<f64>(cnt[c]);
+            for (usize j = 0; j < d; ++j) {
+                cent[c * d + j] *= inv_cnt;
+            }
+        }
+    }
+    if (non_empty <= 1 || non_empty >= n) {
+        return Limits<f64>::quiet_nan();
+    }
+
+    f64 ssb = 0.0;
+    for (usize c = 0; c < ku; ++c) {
+        if (cnt[c] == 0) continue;
+        f64 dist2 = 0.0;
+        for (usize j = 0; j < d; ++j) {
+            const f64 diff = cent[c * d + j] - grand[j];
+            dist2 += diff * diff;
+        }
+        ssb += as<f64>(cnt[c]) * dist2;
+    }
+    f64 ssw = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        const i32 c = labels_0based[i];
+        if (c < 0 || c >= k) continue;
+        const usize cu = as<usize>(c);
+        for (usize j = 0; j < d; ++j) {
+            const f64 diff = x(i, j) - cent[cu * d + j];
+            ssw += diff * diff;
+        }
+    }
+    if (ssw <= 0.0) return Limits<f64>::infinity();
+    return (ssb / as<f64>(non_empty - 1)) / (ssw / as<f64>(n - non_empty));
+}
+
+f64 eval_davies_bouldin(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k, Allocator* alloc) {
+    const usize n = x.rows();
+    const usize d = x.cols();
+    if (d == 0 || labels_0based.size() < n || k <= 1 || as<usize>(k) >= n) {
+        return Limits<f64>::quiet_nan();
+    }
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    const usize ku = as<usize>(k);
+    Array<usize> cnt(ku, usize{0}, sa);
+    Array<f64> cent(ku * d, 0.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        const i32 c = labels_0based[i];
+        if (c < 0 || c >= k) continue;
+        const usize cu = as<usize>(c);
+        cnt[cu] += usize{1};
+        for (usize j = 0; j < d; ++j) {
+            cent[cu * d + j] += x(i, j);
+        }
+    }
+    for (usize c = 0; c < ku; ++c) {
+        if (cnt[c] > 0) {
+            const f64 inv_cnt = 1.0 / as<f64>(cnt[c]);
+            for (usize j = 0; j < d; ++j) {
+                cent[c * d + j] *= inv_cnt;
+            }
+        }
+    }
+    Array<f64> disp(ku, 0.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        const i32 c = labels_0based[i];
+        if (c < 0 || c >= k) continue;
+        const usize cu = as<usize>(c);
+        f64 dist2 = 0.0;
+        for (usize j = 0; j < d; ++j) {
+            const f64 diff = x(i, j) - cent[cu * d + j];
+            dist2 += diff * diff;
+        }
+        disp[cu] += keel::sqrt(dist2);
+    }
+    for (usize c = 0; c < ku; ++c) {
+        if (cnt[c] > 0) disp[c] /= as<f64>(cnt[c]);
+    }
+
+    f64 sum_max = 0.0;
+    usize active = 0;
+    for (usize i = 0; i < ku; ++i) {
+        if (cnt[i] == 0) continue;
+        ++active;
+        f64 mx = 0.0;
+        for (usize j = 0; j < ku; ++j) {
+            if (j == i || cnt[j] == 0) continue;
+            f64 d2 = 0.0;
+            for (usize c = 0; c < d; ++c) {
+                const f64 diff = cent[i * d + c] - cent[j * d + c];
+                d2 += diff * diff;
+            }
+            const f64 dij = keel::sqrt(d2);
+            const f64 rij =
+                (dij > 0.0) ? ((disp[i] + disp[j]) / dij) : Limits<f64>::infinity();
+            if (rij > mx) mx = rij;
+        }
+        sum_max += mx;
+    }
+    if (active <= 1) return Limits<f64>::quiet_nan();
+    return sum_max / as<f64>(active);
+}
+
+f64 eval_mean_silhouette(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k, Allocator* alloc) {
+    const usize n = x.rows();
+    const usize d = x.cols();
+    if (d == 0 || labels_0based.size() < n || k <= 1 || as<usize>(k) >= n) {
+        return Limits<f64>::quiet_nan();
+    }
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    const usize ku = as<usize>(k);
+    Array<usize> cnt(ku, usize{0}, sa);
+    for (usize i = 0; i < n; ++i) {
+        const i32 c = labels_0based[i];
+        if (c >= 0 && c < k) cnt[as<usize>(c)] += usize{1};
+    }
+    f64 total = 0.0;
+    Array<f64> dsum(ku, 0.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        const i32 ci = labels_0based[i];
+        if (ci < 0 || ci >= k) continue;
+        for (usize c = 0; c < ku; ++c) dsum[c] = 0.0;
+        for (usize j = 0; j < n; ++j) {
+            if (j == i) continue;
+            const i32 cj = labels_0based[j];
+            if (cj < 0 || cj >= k) continue;
+            f64 sq = 0.0;
+            for (usize col = 0; col < d; ++col) {
+                const f64 diff = x(i, col) - x(j, col);
+                sq += diff * diff;
+            }
+            dsum[as<usize>(cj)] += keel::sqrt(sq);
+        }
+        const usize ciu = as<usize>(ci);
+        if (cnt[ciu] <= 1) continue;
+        const f64 a = dsum[ciu] / as<f64>(cnt[ciu] - 1);
+        f64 b = Limits<f64>::infinity();
+        for (usize c = 0; c < ku; ++c) {
+            if (c == ciu || cnt[c] == 0) continue;
+            const f64 avg = dsum[c] / as<f64>(cnt[c]);
+            if (avg < b) b = avg;
+        }
+        const f64 denom = max(a, b);
+        if (is_finite(b) && denom > 0.0) total += (b - a) / denom;
+    }
+    return total / as<f64>(n);
+}
+
 } // namespace stem::stats

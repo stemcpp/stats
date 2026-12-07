@@ -1541,6 +1541,40 @@ void test_kde_ecdf_kendall_detrend_outliers() {
     for (usize i = usize{0}; i < usize{6}; ++i) {
         check_near(dout[i], 0.0, 1e-12, "detrend_1d linear zero residual");
     }
+
+    // 6. fill_missing_1d + geomean_1d + harmmean_1d + eval_calinski_harabasz + partialcorr_xyz
+    const f64 qnan = keel::Limits<f64>::quiet_nan();
+    f64 fm[5] = {qnan, 2.0, qnan, 6.0, qnan};
+    check(st::fill_missing_1d(fm, st::FillMissingMethod::Linear).is_ok(), "fill_missing_1d linear");
+    check_near(fm[0], 0.0, 1e-12, "fill_missing_1d leading extrap");
+    check_near(fm[2], 4.0, 1e-12, "fill_missing_1d interior interp");
+    check_near(fm[4], 8.0, 1e-12, "fill_missing_1d trailing extrap");
+
+    const f64 gm_in[3] = {1.0, 2.0, 4.0};
+    check_near(st::geomean_1d(gm_in), 2.0, 1e-12, "geomean_1d");
+    check_near(st::harmmean_1d(gm_in), 12.0 / 7.0, 1e-12, "harmmean_1d");
+
+    const f64 cx[12] = {0.0, 0.1, -0.1, 10.0, 10.1, 9.9,
+                        0.0, -0.1, 0.1, 10.0, 9.9, 10.1}; // 6x2 col-major
+    const i32 clbl[6] = {0, 0, 0, 1, 1, 1};
+    const f64 ch = st::eval_calinski_harabasz(keel::MatRef<f64>(cx, usize{6}, usize{2}), clbl, i32{2});
+    const f64 db = st::eval_davies_bouldin(keel::MatRef<f64>(cx, usize{6}, usize{2}), clbl, i32{2});
+    const f64 sil = st::eval_mean_silhouette(keel::MatRef<f64>(cx, usize{6}, usize{2}), clbl, i32{2});
+    check(ch > 1000.0, "eval_calinski_harabasz well-separated");
+    check(db < 0.05, "eval_davies_bouldin well-separated");
+    check(sil > 0.95, "eval_mean_silhouette well-separated");
+
+    const f64 z_ctrl[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+    const f64 x_pc[5] = {2.0, 5.0, 6.0, 9.0, 10.0}; // 2*z + [0,1,0,1,0]
+    const f64 y_pc[5] = {3.0, 7.0, 9.0, 13.0, 15.0}; // 3*z + [0,1,0,1,0]
+    f64 r_pc[1]{};
+    check(st::partialcorr_xyz(keel::MatRef<f64>(x_pc, usize{5}, usize{1}),
+                              keel::MatRef<f64>(y_pc, usize{5}, usize{1}),
+                              keel::MatRef<f64>(z_ctrl, usize{5}, usize{1}),
+                              keel::MutMatRef<f64>(r_pc, usize{1}, usize{1}))
+              .is_ok(),
+          "partialcorr_xyz ok");
+    check_near(r_pc[0], 1.0, 1e-12, "partialcorr_xyz exact residual corr = 1");
 }
 
 } // namespace

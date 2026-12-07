@@ -1191,4 +1191,68 @@ enum class OutlierMethod : u8 {
                                ArrayRef<f64> knots_sorted, bool has_explicit_bp, bool omit_nan,
                                bool continuous, MutArrayRef<f64> dst, Allocator* alloc = nullptr);
 
+// ============================================================================
+// Extended Descriptive Kernels, Missing-Value Fill, Partial/Cross Correlation & Cluster Indices
+// ============================================================================
+
+[[nodiscard]] f64 geomean_1d(ArrayRef<f64> x, bool omit_nan = false) noexcept;
+[[nodiscard]] f64 harmmean_1d(ArrayRef<f64> x, bool omit_nan = false) noexcept;
+[[nodiscard]] f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept;
+[[nodiscard]] f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor = false,
+                              Allocator* alloc = nullptr);
+[[nodiscard]] f64 mad_1d(ArrayRef<f64> x, bool median_based = false, Allocator* alloc = nullptr);
+
+struct DataStatsSummary {
+    usize count = 0;
+    f64 max_val = 0.0;
+    f64 min_val = 0.0;
+    f64 mean_val = 0.0;
+    f64 median_val = 0.0;
+    f64 range_val = 0.0;
+    f64 std_val = 0.0;
+};
+
+[[nodiscard]] DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc = nullptr);
+
+enum class FillMissingMethod : u8 {
+    Constant = 0,
+    Previous = 1,
+    Next = 2,
+    Nearest = 3,
+    Linear = 4,
+};
+
+/// In-place 1-D `NaN` imputation (`Constant`, `Previous`, `Next`, `Nearest` with tie->next,
+/// or `Linear` with interior interpolation + endpoint slope extrapolation when `>= 2` good samples).
+/// When `sample_pts` is non-empty, its length must equal `x.size()`.
+[[nodiscard]] Error fill_missing_1d(MutArrayRef<f64> x, FillMissingMethod method,
+                                    f64 const_val = 0.0, ArrayRef<f64> sample_pts = {},
+                                    Allocator* alloc = nullptr);
+
+/// Partial correlation between columns of `x` (`n x px`) and `y` (`n x py`) controlling ONLY
+/// for `[1, z]` (`n x pz`). Writes `px x py` column-major `out_r`.
+[[nodiscard]] Error partialcorr_xyz(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z,
+                                    MutMatRef<f64> out_r, Allocator* alloc = nullptr);
+
+/// Pairwise partial correlation of columns `(i, j)` of `x` (`n x p`) controlling for
+/// `[1, x_{k != i, j}]`. Writes symmetric `p x p` column-major `out_r` with unit diagonal.
+[[nodiscard]] Error partialcorr_xx(MatRef<f64> x, MutMatRef<f64> out_r,
+                                   Allocator* alloc = nullptr);
+
+/// Numerical column rank of column-centered `z` (`m x pz`) via column-pivoted MGS.
+[[nodiscard]] usize centered_rank(MatRef<f64> z, Allocator* alloc = nullptr);
+
+/// Cross-correlation matrix (`px x py` column-major) between columns of `x` (`n x px`) and `y` (`n x py`).
+[[nodiscard]] Error corr_xy_matrix(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_r,
+                                   Allocator* alloc = nullptr);
+
+/// Cluster validity criteria on `n x d` column-major `x` and 0-based `labels_0based` (`0 .. k-1`;
+/// entries `< 0` or `>= k` are ignored).
+[[nodiscard]] f64 eval_calinski_harabasz(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k,
+                                         Allocator* alloc = nullptr);
+[[nodiscard]] f64 eval_davies_bouldin(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k,
+                                      Allocator* alloc = nullptr);
+[[nodiscard]] f64 eval_mean_silhouette(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k,
+                                       Allocator* alloc = nullptr);
+
 } // namespace stem::stats

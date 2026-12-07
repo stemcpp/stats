@@ -225,4 +225,138 @@ Error zscore(ArrayRef<f64> x, bool population, MutArrayRef<f64> out) noexcept {
     return Error::ok();
 }
 
+f64 geomean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
+    f64 sum = 0.0;
+    usize k = 0;
+    for (usize i = 0; i < x.size(); ++i) {
+        if (omit_nan && is_nan(x[i])) continue;
+        if (x[i] < 0.0) return qnan();
+        if (x[i] == 0.0) return 0.0;
+        if (is_nan(x[i])) return qnan();
+        sum += keel::log(x[i]);
+        ++k;
+    }
+    if (k == 0) return qnan();
+    return keel::exp(sum / as<f64>(k));
+}
+
+f64 harmmean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
+    f64 sum = 0.0;
+    usize k = 0;
+    for (usize i = 0; i < x.size(); ++i) {
+        if (omit_nan && is_nan(x[i])) continue;
+        if (is_nan(x[i]) || x[i] <= 0.0) return qnan();
+        sum += 1.0 / x[i];
+        ++k;
+    }
+    if (k == 0) return qnan();
+    return as<f64>(k) / sum;
+}
+
+f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept {
+    const usize n = x.size();
+    if (n == 0 || order < 0) return qnan();
+    if (order == 0) return 1.0;
+    if (order == 1) return 0.0;
+    const f64 m = mean(x);
+    f64 sum = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        sum += keel::pow(x[i] - m, as<f64>(order));
+    }
+    return sum / as<f64>(n);
+}
+
+f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor, Allocator* alloc) {
+    const usize n = x.size();
+    if (n == 0 || !(pct >= 0.0 && pct < 100.0)) return qnan();
+    const f64 kf = as<f64>(n) * pct / 200.0;
+    const usize k =
+        use_floor ? as<usize>(keel::floor(kf)) : as<usize>(max(0.0, keel::ceil(kf - 0.5)));
+    if (2 * k >= n) return qnan();
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<f64> buf(x, scratch.allocator());
+    for (usize i = 0; i < n; ++i) {
+        if (is_nan(buf[i])) return qnan();
+    }
+    sort_f64(buf.data(), n);
+    f64 sum = 0.0;
+    for (usize i = k; i < n - k; ++i) sum += buf[i];
+    return sum / as<f64>(n - 2 * k);
+}
+
+f64 mad_1d(ArrayRef<f64> x, bool median_based, Allocator* alloc) {
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<f64> clean(scratch.allocator());
+    clean.reserve(x.size());
+    for (usize i = 0; i < x.size(); ++i) {
+        if (!is_nan(x[i])) clean.push_back(x[i]);
+    }
+    const usize k = clean.size();
+    if (k == 0) return qnan();
+    if (!median_based) {
+        f64 m = 0.0;
+        for (usize i = 0; i < k; ++i) m += clean[i];
+        m /= as<f64>(k);
+        f64 s = 0.0;
+        for (usize i = 0; i < k; ++i) s += keel::abs(clean[i] - m);
+        return s / as<f64>(k);
+    }
+    const auto med_res = quantile(clean.as_ref(), 0.5, scratch.allocator());
+    if (med_res.is_err()) return qnan();
+    const f64 med = *med_res;
+    Array<f64> dev(k, 0.0, scratch.allocator());
+    for (usize i = 0; i < k; ++i) dev[i] = keel::abs(clean[i] - med);
+    return quantile(dev.as_ref(), 0.5, scratch.allocator()).value_or(qnan());
+}
+
+DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc) {
+    DataStatsSummary out{};
+    const usize n = x.size();
+    out.count = n;
+    if (n == 0) {
+        out.max_val = qnan();
+        out.min_val = qnan();
+        out.mean_val = qnan();
+        out.median_val = qnan();
+        out.range_val = qnan();
+        out.std_val = qnan();
+        return out;
+    }
+    f64 mn = x[0];
+    f64 mx = x[0];
+    f64 sum = 0.0;
+    bool any_nan = false;
+    for (usize i = 0; i < n; ++i) {
+        const f64 vi = x[i];
+        if (is_nan(vi)) any_nan = true;
+        if (vi < mn) mn = vi;
+        if (vi > mx) mx = vi;
+        sum += vi;
+    }
+    const f64 m = sum / as<f64>(n);
+    ArenaTemp scratch = get_scratch(alloc);
+    f64 med = qnan();
+    if (!any_nan) {
+        Array<f64> sorted(x, scratch.allocator());
+        sort_f64(sorted.data(), n);
+        med = (n % 2 == 1) ? sorted[n / 2] : (0.5 * (sorted[n / 2 - 1] + sorted[n / 2]));
+    }
+    f64 sd = 0.0;
+    if (n > 1) {
+        f64 sq = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            const f64 d = x[i] - m;
+            sq += d * d;
+        }
+        sd = keel::sqrt(sq / as<f64>(n - 1));
+    }
+    out.max_val = mx;
+    out.min_val = mn;
+    out.mean_val = m;
+    out.median_val = med;
+    out.range_val = mx - mn;
+    out.std_val = sd;
+    return out;
+}
+
 } // namespace stem::stats
