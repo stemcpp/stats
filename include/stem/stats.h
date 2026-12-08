@@ -264,6 +264,11 @@ enum class DistanceMetric : u8 {
     return pdist2(x, y, metric, 2.0, {}, out, alloc);
 }
 
+void nn_dist_self_f64(MatRef<f64> p, MutMatRef<f64> out) noexcept;
+void nn_dist_self_c64(MatRef<c64> p, MutMatRef<c64> out) noexcept;
+void nn_dist_cross_f64(MatRef<f64> w, MatRef<f64> p, MutMatRef<f64> out) noexcept;
+void nn_dist_cross_c64(MatRef<c64> w, MatRef<c64> p, MutMatRef<c64> out) noexcept;
+
 /// Condensed <-> square symmetric distance matrix (`n x n` column-major) conversions.
 [[nodiscard]] Error squareform_to_matrix(ArrayRef<f64> condensed, MutMatRef<f64> out) noexcept;
 [[nodiscard]] Error squareform_to_condensed(MatRef<f64> mat, MutArrayRef<f64> out_condensed) noexcept;
@@ -1727,6 +1732,59 @@ struct HistBinSpec {
                              MutMatRef<f64> out_counts,
                              MutArrayRef<f64> out_bin_1based = {}) noexcept;
 
+/// General N-D strided `histc` (`outer * dim_len * inner` -> `outer * n_edges * inner`).
+[[nodiscard]] Error histc_strided(ArrayRef<f64> x, ArrayRef<f64> edges,
+                                  usize outer, usize dim_len, usize inner,
+                                  MutArrayRef<f64> out_counts,
+                                  MutArrayRef<f64> out_bin_1based = {}) noexcept;
+
+/// 1-D discretization with selectable boundary inclusion (`included_right == true` uses `(e_k, e_{k+1}]`).
+[[nodiscard]] Error discretize_1d_ex(ArrayRef<f64> x, ArrayRef<f64> edges,
+                                     bool included_right,
+                                     MutArrayRef<f64> out_bins_1based) noexcept;
+
+/// Automatic bin edges for `discretize(x, n_bins)`.
+[[nodiscard]] Array<f64> discretize_auto_edges(ArrayRef<f64> x, usize n_bins,
+                                               Allocator* alloc = nullptr);
+
+/// Map 1-based bin indices (`NaN` stays `NaN`) to explicit `values`.
+[[nodiscard]] Error discretize_values_f64(ArrayRef<f64> bins_1based,
+                                          ArrayRef<f64> values,
+                                          MutArrayRef<f64> out) noexcept;
+
+/// Specification for automatic 2-D bivariate histogram bin estimation.
+struct Hist2BinSpec {
+    HistBinMethod x_method = HistBinMethod::Auto;
+    HistBinMethod y_method = HistBinMethod::Auto;
+    bool has_num_bins = false;
+    f64 num_bins_x = 0.0;
+    f64 num_bins_y = 0.0;
+    bool has_bin_width = false;
+    f64 bin_width_x = 0.0;
+    f64 bin_width_y = 0.0;
+    bool has_x_limits = false;
+    f64 x_lim_lo = 0.0;
+    f64 x_lim_hi = 0.0;
+    bool has_y_limits = false;
+    f64 y_lim_lo = 0.0;
+    f64 y_lim_hi = 0.0;
+};
+
+/// Compute automatic 2-D bin edges for `(x, y)` given `spec`.
+[[nodiscard]] Error histcounts2_auto_edges(ArrayRef<f64> x, ArrayRef<f64> y,
+                                           const Hist2BinSpec& spec,
+                                           Array<f64>& out_xedges,
+                                           Array<f64>& out_yedges,
+                                           Allocator* alloc = nullptr);
+
+/// 2-D bivariate histogram count (`nx x ny`) with normalization and optional 1-based bin indices.
+[[nodiscard]] Error histcounts2_2d(ArrayRef<f64> x, ArrayRef<f64> y,
+                                   ArrayRef<f64> xedges, ArrayRef<f64> yedges,
+                                   HistNorm norm,
+                                   MutMatRef<f64> out_counts,
+                                   MutArrayRef<f64> out_binx_1based = {},
+                                   MutArrayRef<f64> out_biny_1based = {}) noexcept;
+
 // ============================================================================
 // Group & Accumarray Kernels
 // ============================================================================
@@ -1743,8 +1801,68 @@ enum class AccumError : u8 { Ok = 0, SubRange, SubNotInteger, SubOutOfBounds, Si
                                         f64 fill_val, MutArrayRef<f64> out,
                                         Allocator* scratch_alloc = nullptr);
 
+[[nodiscard]] AccumError accumarray_c64(MatRef<f64> subs, ArrayRef<c64> vals,
+                                        bool val_is_scalar, c64 scalar_val,
+                                        ArrayRef<usize> shape, AccumOp op,
+                                        c64 fill_val, MutArrayRef<c64> out,
+                                        Allocator* scratch_alloc = nullptr);
+
+struct AccumBucketsResult {
+    usize total_cells = 0;
+    Array<usize> counts;
+    Array<usize> offsets;
+    Array<f64> ordered;
+    AccumBucketsResult() noexcept = default;
+    explicit AccumBucketsResult(Allocator* alloc) noexcept
+        : counts(alloc), offsets(alloc), ordered(alloc) {}
+};
+
+[[nodiscard]] AccumError accum_group_buckets_f64(MatRef<f64> subs, ArrayRef<f64> vals,
+                                                 bool val_is_scalar, f64 scalar_val,
+                                                 ArrayRef<usize> shape,
+                                                 AccumBucketsResult& out,
+                                                 Allocator* scratch_alloc = nullptr);
+
 void group_assign_f64(ArrayRef<f64> g, Array<usize>& out_groups_1based,
                       Array<f64>& out_unique, Allocator* alloc = nullptr);
+
+void group_assign_multi_f64(MatRef<f64> cols_mat, Array<usize>& out_groups_1based,
+                            Array<f64>& out_unique_colmajor, usize& out_n_unique,
+                            Allocator* alloc = nullptr);
+
+void group_assign_str(ArrayRef<String> g, Array<usize>& out_groups_1based,
+                      Array<String>& out_unique, Allocator* alloc = nullptr);
+
+struct GroupBucketsResult {
+    Array<f64> unique_vals;
+    Array<Array<usize>> buckets;
+    bool have_nan = false;
+    GroupBucketsResult() noexcept = default;
+    explicit GroupBucketsResult(Allocator* alloc) noexcept
+        : unique_vals(alloc), buckets(alloc) {}
+};
+
+[[nodiscard]] GroupBucketsResult group_buckets_f64(ArrayRef<f64> g, Allocator* alloc = nullptr);
+
+struct SplitapplyBucketsResult {
+    Array<i32> gids;
+    Array<Array<usize>> buckets;
+    SplitapplyBucketsResult() noexcept = default;
+    explicit SplitapplyBucketsResult(Allocator* alloc) noexcept
+        : gids(alloc), buckets(alloc) {}
+};
+
+[[nodiscard]] SplitapplyBucketsResult splitapply_buckets_f64(ArrayRef<f64> g, Allocator* alloc = nullptr);
+
+void gather_rows_f64(MatRef<f64> src, ArrayRef<usize> row_indices, MutMatRef<f64> dst) noexcept;
+void gather_col_rows_f64(MatRef<f64> src, usize col, ArrayRef<usize> row_indices,
+                         MutArrayRef<f64> dst) noexcept;
+void scatter_col_rows_f64(ArrayRef<f64> vals, ArrayRef<usize> row_indices, usize col,
+                          MutMatRef<f64> dst) noexcept;
+void scatter_col_scalar_f64(f64 val, ArrayRef<usize> row_indices, usize col,
+                            MutMatRef<f64> dst) noexcept;
+void gather_vec_f64(ArrayRef<f64> src, ArrayRef<usize> indices, MutArrayRef<f64> dst) noexcept;
+void vec2ind_f64(MatRef<f64> x, MutArrayRef<f64> out) noexcept;
 
 struct GroupCountsResult {
     Array<f64> counts;
@@ -1755,7 +1873,17 @@ struct GroupCountsResult {
         : counts(alloc), groups(alloc), percents(alloc) {}
 };
 
+struct GroupCountsStrResult {
+    Array<f64> counts;
+    Array<String> groups;
+    Array<f64> percents;
+    GroupCountsStrResult() noexcept = default;
+    explicit GroupCountsStrResult(Allocator* alloc) noexcept
+        : counts(alloc), groups(alloc), percents(alloc) {}
+};
+
 [[nodiscard]] GroupCountsResult groupcounts_f64(ArrayRef<f64> g, Allocator* alloc = nullptr);
+[[nodiscard]] GroupCountsStrResult groupcounts_str(ArrayRef<String> g, Allocator* alloc = nullptr);
 
 enum class GroupSummaryOp : u8 {
     Sum = 0,
@@ -1842,11 +1970,17 @@ void ismember_f64(ArrayRef<f64> a, ArrayRef<f64> b, MutArrayRef<u8> out_tf,
 void ismember_c64(ArrayRef<c64> a, ArrayRef<c64> b, MutArrayRef<u8> out_tf,
                   MutArrayRef<f64> out_loc_1based = {}, Allocator* scratch_alloc = nullptr);
 
+void ismember_str(ArrayRef<String> a, ArrayRef<String> b, MutArrayRef<u8> out_tf,
+                  MutArrayRef<f64> out_loc_1based = {}, Allocator* scratch_alloc = nullptr);
+
 [[nodiscard]] Array<f64> set_op_f64(ArrayRef<f64> a, ArrayRef<f64> b, BinarySetOp op,
                                     bool stable, Allocator* alloc = nullptr);
 
 [[nodiscard]] Array<c64> set_op_c64(ArrayRef<c64> a, ArrayRef<c64> b, BinarySetOp op,
                                     bool stable, Allocator* alloc = nullptr);
+
+[[nodiscard]] Array<String> set_op_str(ArrayRef<String> a, ArrayRef<String> b, BinarySetOp op,
+                                       bool stable, Allocator* alloc = nullptr);
 
 struct SetOpIndices {
     Array<f64> ia_1based;
@@ -1858,6 +1992,14 @@ struct SetOpIndices {
 
 [[nodiscard]] SetOpIndices set_op_indices_f64(BinarySetOp op, ArrayRef<f64> a, ArrayRef<f64> b,
                                               ArrayRef<f64> result, bool want_ib,
+                                              Allocator* alloc = nullptr);
+
+[[nodiscard]] SetOpIndices set_op_indices_c64(BinarySetOp op, ArrayRef<c64> a, ArrayRef<c64> b,
+                                              ArrayRef<c64> result, bool want_ib,
+                                              Allocator* alloc = nullptr);
+
+[[nodiscard]] SetOpIndices set_op_indices_str(BinarySetOp op, ArrayRef<String> a, ArrayRef<String> b,
+                                              ArrayRef<String> result, bool want_ib,
                                               Allocator* alloc = nullptr);
 
 struct UniqueRowsResult {
@@ -1893,7 +2035,14 @@ struct SetOpRowsResult {
 
 [[nodiscard]] bool allunique_f64(ArrayRef<f64> x, Allocator* scratch_alloc = nullptr);
 [[nodiscard]] usize numunique_f64(ArrayRef<f64> x, Allocator* scratch_alloc = nullptr);
-void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> out_tf) noexcept;
+[[nodiscard]] bool allunique_c64(ArrayRef<c64> x, Allocator* scratch_alloc = nullptr);
+[[nodiscard]] usize numunique_c64(ArrayRef<c64> x, Allocator* scratch_alloc = nullptr);
+[[nodiscard]] bool allunique_str(ArrayRef<String> x, Allocator* scratch_alloc = nullptr);
+[[nodiscard]] usize numunique_str(ArrayRef<String> x, Allocator* scratch_alloc = nullptr);
+void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> out_tf,
+                     MutArrayRef<f64> out_loc_1based = {}) noexcept;
 [[nodiscard]] Array<f64> uniquetol_f64(ArrayRef<f64> x, f64 tol, Allocator* alloc = nullptr);
+[[nodiscard]] UniqueIndexedF64 uniquetol_indexed_f64(ArrayRef<f64> x, f64 tol,
+                                                     Allocator* alloc = nullptr);
 
 } // namespace stem::stats

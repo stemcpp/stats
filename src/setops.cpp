@@ -514,6 +514,36 @@ void ismember_c64(ArrayRef<c64> a, ArrayRef<c64> b, MutArrayRef<u8> out_tf,
     }
 }
 
+void ismember_str(ArrayRef<String> a, ArrayRef<String> b, MutArrayRef<u8> out_tf,
+                  MutArrayRef<f64> out_loc_1based, Allocator* scratch_alloc) {
+    const usize na = keel::min(a.size(), out_tf.size());
+    const bool want_loc = (out_loc_1based.size() >= na && !out_loc_1based.empty());
+    if (na == 0u) return;
+
+    const usize nb = b.size();
+    u8* tf = out_tf.data();
+    f64* loc = want_loc ? out_loc_1based.data() : nullptr;
+
+    if (nb == 0u) {
+        keel::fill(tf, tf + na, u8{0});
+        if (loc) keel::fill(loc, loc + na, 0.0);
+        return;
+    }
+
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Allocator* sa = scratch.allocator();
+    HashMap<String, f64> idx_b(sa);
+    idx_b.reserve(nb);
+    for (usize i = 0u; i < nb; ++i) {
+        idx_b.try_insert(b[i].clone(sa), as<f64>(i + 1u));
+    }
+    for (usize i = 0u; i < na; ++i) {
+        const f64* hit = idx_b.get(a[i].as_ref());
+        tf[i] = hit ? u8{1} : u8{0};
+        if (loc) loc[i] = hit ? *hit : 0.0;
+    }
+}
+
 Array<f64> set_op_f64(ArrayRef<f64> a, ArrayRef<f64> b, BinarySetOp op,
                       bool stable, Allocator* alloc) {
     Array<f64> out(alloc);
@@ -733,6 +763,170 @@ SetOpIndices set_op_indices_f64(BinarySetOp op, ArrayRef<f64> a, ArrayRef<f64> b
         res.ib_1based.resize_uninit(k);
         for (usize i = 0u; i < k; ++i) {
             res.ib_1based[i] = as<f64>(setop_first_index(b, map_b, result[i]));
+        }
+    }
+    return res;
+}
+
+Array<String> set_op_str(ArrayRef<String> a, ArrayRef<String> b, BinarySetOp op,
+                         bool stable, Allocator* alloc) {
+    Array<String> out(alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+
+    HashSet<String> set_b(sa);
+    set_b.reserve(b.size());
+    for (usize i = 0u; i < b.size(); ++i) set_b.insert(b[i].clone(sa));
+
+    HashSet<String> seen(sa);
+    seen.reserve(a.size() + b.size());
+
+    if (op == BinarySetOp::Xor) {
+        HashSet<String> set_a(sa);
+        set_a.reserve(a.size());
+        for (usize i = 0u; i < a.size(); ++i) set_a.insert(a[i].clone(sa));
+        for (usize i = 0u; i < a.size(); ++i) {
+            const StringRef s = a[i].as_ref();
+            if (!set_b.contains(s) && seen.insert(String::from(s, sa))) {
+                out.push_back(String::from(s, alloc));
+            }
+        }
+        for (usize i = 0u; i < b.size(); ++i) {
+            const StringRef s = b[i].as_ref();
+            if (!set_a.contains(s) && seen.insert(String::from(s, sa))) {
+                out.push_back(String::from(s, alloc));
+            }
+        }
+    } else {
+        auto consider = [&](StringRef s) {
+            const bool in_b = set_b.contains(s);
+            const bool keep = (op == BinarySetOp::Union) ? true
+                            : (op == BinarySetOp::Intersect) ? in_b
+                                                             : !in_b;
+            if (keep && seen.insert(String::from(s, sa))) {
+                out.push_back(String::from(s, alloc));
+            }
+        };
+        for (usize i = 0u; i < a.size(); ++i) consider(a[i].as_ref());
+        if (op == BinarySetOp::Union) {
+            for (usize i = 0u; i < b.size(); ++i) consider(b[i].as_ref());
+        }
+    }
+
+    if (!stable) {
+        keel::sort(out.begin(), out.end(), [](const String& x, const String& y) noexcept {
+            return x.as_ref() < y.as_ref();
+        });
+    }
+    return out;
+}
+
+SetOpIndices set_op_indices_c64(BinarySetOp op, ArrayRef<c64> a, ArrayRef<c64> b,
+                                ArrayRef<c64> result, bool want_ib, Allocator* alloc) {
+    SetOpIndices res(alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+
+    HashMap<c64, usize> map_a(sa);
+    map_a.reserve(a.size() / 2u + 1u);
+    for (usize i = 0u; i < a.size(); ++i) {
+        if (!cx_is_nan(a[i])) map_a.try_insert(a[i], i + 1u);
+    }
+
+    const usize k = result.size();
+    if (op == BinarySetOp::Union || op == BinarySetOp::Xor) {
+        HashMap<c64, usize> map_b(sa);
+        if (want_ib) {
+            map_b.reserve(b.size() / 2u + 1u);
+            for (usize i = 0u; i < b.size(); ++i) {
+                if (!cx_is_nan(b[i])) map_b.try_insert(b[i], i + 1u);
+            }
+        }
+        res.ia_1based.reserve(k);
+        if (want_ib) res.ib_1based.reserve(k);
+        for (usize i = 0u; i < k; ++i) {
+            const c64 z = result[i];
+            const usize* ai = cx_is_nan(z) ? nullptr : map_a.get(z);
+            if (ai) {
+                res.ia_1based.push_back(as<f64>(*ai));
+            } else if (want_ib) {
+                const usize* bi = cx_is_nan(z) ? nullptr : map_b.get(z);
+                res.ib_1based.push_back(as<f64>(bi ? *bi : usize{0}));
+            }
+        }
+        return res;
+    }
+
+    res.ia_1based.resize_uninit(k);
+    for (usize i = 0u; i < k; ++i) {
+        const usize* ai = cx_is_nan(result[i]) ? nullptr : map_a.get(result[i]);
+        res.ia_1based[i] = as<f64>(ai ? *ai : usize{0});
+    }
+    if (op == BinarySetOp::Intersect && want_ib) {
+        HashMap<c64, usize> map_b(sa);
+        map_b.reserve(b.size() / 2u + 1u);
+        for (usize i = 0u; i < b.size(); ++i) {
+            if (!cx_is_nan(b[i])) map_b.try_insert(b[i], i + 1u);
+        }
+        res.ib_1based.resize_uninit(k);
+        for (usize i = 0u; i < k; ++i) {
+            const usize* bi = cx_is_nan(result[i]) ? nullptr : map_b.get(result[i]);
+            res.ib_1based[i] = as<f64>(bi ? *bi : usize{0});
+        }
+    }
+    return res;
+}
+
+SetOpIndices set_op_indices_str(BinarySetOp op, ArrayRef<String> a, ArrayRef<String> b,
+                                ArrayRef<String> result, bool want_ib, Allocator* alloc) {
+    SetOpIndices res(alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+
+    HashMap<String, usize> map_a(sa);
+    map_a.reserve(a.size() / 2u + 1u);
+    for (usize i = 0u; i < a.size(); ++i) {
+        map_a.try_insert(a[i].clone(sa), i + 1u);
+    }
+
+    const usize k = result.size();
+    if (op == BinarySetOp::Union || op == BinarySetOp::Xor) {
+        HashMap<String, usize> map_b(sa);
+        if (want_ib) {
+            map_b.reserve(b.size() / 2u + 1u);
+            for (usize i = 0u; i < b.size(); ++i) {
+                map_b.try_insert(b[i].clone(sa), i + 1u);
+            }
+        }
+        res.ia_1based.reserve(k);
+        if (want_ib) res.ib_1based.reserve(k);
+        for (usize i = 0u; i < k; ++i) {
+            const StringRef s = result[i].as_ref();
+            if (const usize* ai = map_a.get(s)) {
+                res.ia_1based.push_back(as<f64>(*ai));
+            } else if (want_ib) {
+                const usize* bi = map_b.get(s);
+                res.ib_1based.push_back(as<f64>(bi ? *bi : usize{0}));
+            }
+        }
+        return res;
+    }
+
+    res.ia_1based.resize_uninit(k);
+    for (usize i = 0u; i < k; ++i) {
+        const usize* ai = map_a.get(result[i].as_ref());
+        res.ia_1based[i] = as<f64>(ai ? *ai : usize{0});
+    }
+    if (op == BinarySetOp::Intersect && want_ib) {
+        HashMap<String, usize> map_b(sa);
+        map_b.reserve(b.size() / 2u + 1u);
+        for (usize i = 0u; i < b.size(); ++i) {
+            map_b.try_insert(b[i].clone(sa), i + 1u);
+        }
+        res.ib_1based.resize_uninit(k);
+        for (usize i = 0u; i < k; ++i) {
+            const usize* bi = map_b.get(result[i].as_ref());
+            res.ib_1based[i] = as<f64>(bi ? *bi : usize{0});
         }
     }
     return res;
@@ -1095,19 +1289,124 @@ usize numunique_f64(ArrayRef<f64> x, Allocator* scratch_alloc) {
     return seen.size() + nan_count;
 }
 
-void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> out_tf) noexcept {
+void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> out_tf,
+                     MutArrayRef<f64> out_loc_1based) noexcept {
     const usize na = keel::min(a.size(), out_tf.size());
     const usize ns = s.size();
+    const bool want_loc = (out_loc_1based.size() >= na && !out_loc_1based.empty());
     for (usize i = 0u; i < na; ++i) {
-        bool hit = false;
+        usize hit_idx = 0u;
         for (usize j = 0u; j < ns; ++j) {
             if (nearly_equal_tol(a[i], s[j], tol)) {
-                hit = true;
+                hit_idx = j + 1u;
                 break;
             }
         }
-        out_tf[i] = hit ? u8{1} : u8{0};
+        out_tf[i] = (hit_idx > 0u) ? u8{1} : u8{0};
+        if (want_loc) out_loc_1based[i] = as<f64>(hit_idx);
     }
+}
+
+bool allunique_c64(ArrayRef<c64> x, Allocator* scratch_alloc) {
+    const usize n = x.size();
+    if (n <= 1u) return true;
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    HashSet<c64> seen(scratch.allocator());
+    seen.reserve(n);
+    for (usize i = 0u; i < n; ++i) {
+        if (cx_is_nan(x[i])) continue;
+        if (!seen.insert(x[i])) return false;
+    }
+    return true;
+}
+
+usize numunique_c64(ArrayRef<c64> x, Allocator* scratch_alloc) {
+    const usize n = x.size();
+    if (n == 0u) return usize{0};
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    HashSet<c64> seen(scratch.allocator());
+    seen.reserve(n);
+    usize nan_count = 0u;
+    for (usize i = 0u; i < n; ++i) {
+        if (cx_is_nan(x[i])) ++nan_count;
+        else seen.insert(x[i]);
+    }
+    return seen.size() + nan_count;
+}
+
+bool allunique_str(ArrayRef<String> x, Allocator* scratch_alloc) {
+    const usize n = x.size();
+    if (n <= 1u) return true;
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Allocator* sa = scratch.allocator();
+    HashSet<String> seen(sa);
+    seen.reserve(n);
+    for (usize i = 0u; i < n; ++i) {
+        if (!seen.insert(x[i].clone(sa))) return false;
+    }
+    return true;
+}
+
+usize numunique_str(ArrayRef<String> x, Allocator* scratch_alloc) {
+    const usize n = x.size();
+    if (n == 0u) return usize{0};
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Allocator* sa = scratch.allocator();
+    HashSet<String> seen(sa);
+    seen.reserve(n);
+    for (usize i = 0u; i < n; ++i) {
+        seen.insert(x[i].clone(sa));
+    }
+    return seen.size();
+}
+
+UniqueIndexedF64 uniquetol_indexed_f64(ArrayRef<f64> x, f64 tol, Allocator* alloc) {
+    UniqueIndexedF64 res(alloc);
+    const usize n = x.size();
+    if (n == 0u) return res;
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    struct TolElem {
+        f64 v;
+        usize orig;
+    };
+    Array<TolElem> vals(sa);
+    vals.reserve(n);
+    f64 data_scale = 0.0;
+    for (usize i = 0u; i < n; ++i) {
+        vals.push_back(TolElem{x[i], i});
+        if (!is_nan(x[i])) {
+            const f64 m = abs(x[i]);
+            if (m > data_scale) data_scale = m;
+        }
+    }
+    keel::stable_sort(vals.begin(), vals.end(), [](const TolElem& a, const TolElem& b) noexcept {
+        if (is_nan(b.v)) return !is_nan(a.v);
+        if (is_nan(a.v)) return false;
+        return a.v < b.v;
+    });
+
+    const f64 tol_abs = tol * data_scale;
+    res.values.reserve(n);
+    res.ia_1based.reserve(n);
+    res.ic_1based.resize_uninit(n);
+    for (usize i = 0u; i < vals.size(); ++i) {
+        const f64 v = vals[i].v;
+        if (is_nan(v)) {
+            const usize grp = res.values.size();
+            res.values.push_back(v);
+            res.ia_1based.push_back(as<f64>(vals[i].orig + 1u));
+            res.ic_1based[vals[i].orig] = as<f64>(grp + 1u);
+            continue;
+        }
+        if (res.values.empty() || is_nan(res.values.back()) || abs(v - res.values.back()) > tol_abs) {
+            res.values.push_back(v);
+            res.ia_1based.push_back(as<f64>(vals[i].orig + 1u));
+        }
+        res.ic_1based[vals[i].orig] = as<f64>(res.values.size());
+    }
+    return res;
 }
 
 Array<f64> uniquetol_f64(ArrayRef<f64> x, f64 tol, Allocator* alloc) {

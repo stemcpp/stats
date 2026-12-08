@@ -1865,6 +1865,15 @@ void test_group_accum_and_setops() {
         check(g_uniq.size() == usize{2} && g_uniq[0] == 10.0 && g_uniq[1] == 20.0, "group_assign unique");
         check(g_ids[0] == usize{2} && g_ids[1] == usize{1} && g_ids[2] == usize{0}, "group_assign ids");
 
+        const f64 gm_in[8] = {1.0, 2.0, 1.0, nanv,  10.0, 10.0, 10.0, 20.0};
+        keel::Array<usize> gm_ids;
+        keel::Array<f64> gm_uniq;
+        usize gm_n = 0u;
+        st::group_assign_multi_f64(keel::MatRef<f64>(gm_in, usize{4}, usize{2}), gm_ids, gm_uniq, gm_n);
+        check(gm_n == usize{2} && gm_ids[0] == usize{1} && gm_ids[1] == usize{2} &&
+                  gm_ids[2] == usize{1} && gm_ids[3] == usize{0},
+              "group_assign_multi_f64");
+
         const auto gc = st::groupcounts_f64(g_in);
         check(gc.counts.size() == usize{3} && gc.counts[0] == 2.0 && gc.counts[1] == 2.0 && gc.counts[2] == 2.0,
               "groupcounts counts");
@@ -2108,6 +2117,118 @@ void test_group_accum_and_setops() {
         const auto ut_out = st::uniquetol_f64(ut_x, 1e-3);
         check(ut_out.size() == usize{3} && ut_out[0] == 1.0 && ut_out[1] == 3.0 && keel::is_nan(ut_out[2]),
               "uniquetol");
+        const auto ut_idx = st::uniquetol_indexed_f64(ut_x, 1e-3);
+        check(ut_idx.values.size() == usize{3} && ut_idx.ia_1based[0] == 1.0 && ut_idx.ic_1based[1] == 1.0,
+              "uniquetol_indexed");
+
+        // String setops, allunique/numunique c64/str, complex set_op_indices, ismembertol loc
+        keel::Array<keel::String> sa_str;
+        sa_str.push_back(keel::String("b"));
+        sa_str.push_back(keel::String("a"));
+        sa_str.push_back(keel::String("c"));
+        keel::Array<keel::String> sb_str;
+        sb_str.push_back(keel::String("c"));
+        sb_str.push_back(keel::String("b"));
+        u8 stf[3]{};
+        f64 sloc[3]{};
+        st::ismember_str(sa_str.as_ref(), sb_str.as_ref(), stf, sloc);
+        check(stf[0] == u8{1} && stf[1] == u8{0} && stf[2] == u8{1} && sloc[0] == 2.0 && sloc[2] == 1.0,
+              "ismember_str");
+        const auto su_str = st::set_op_str(sa_str.as_ref(), sb_str.as_ref(), st::BinarySetOp::Union, false);
+        check(su_str.size() == usize{3} && su_str[0] == "a" && su_str[1] == "b" && su_str[2] == "c", "set_op_str union");
+        const auto si_str = st::set_op_indices_str(st::BinarySetOp::Intersect, sa_str.as_ref(), sb_str.as_ref(),
+                                                   sb_str.as_ref(), true);
+        check(si_str.ia_1based.size() == usize{2} && si_str.ia_1based[0] == 3.0 && si_str.ib_1based[0] == 1.0,
+              "set_op_indices_str");
+        check(st::allunique_str(sa_str.as_ref()) && st::numunique_str(sa_str.as_ref()) == usize{3},
+              "allunique/numunique str");
+
+        const c64 ca2[3] = {c64{1.0, 1.0}, c64{2.0, 0.0}, c64{1.0, 1.0}};
+        check(!st::allunique_c64(ca2) && st::numunique_c64(ca2) == usize{2}, "allunique/numunique c64");
+        const c64 cb2[2] = {c64{2.0, 0.0}, c64{0.0, 3.0}};
+        const auto ci2 = st::set_op_c64(ca2, cb2, st::BinarySetOp::Intersect, false);
+        const auto ci2_idx = st::set_op_indices_c64(st::BinarySetOp::Intersect, ca2, cb2, ci2.as_ref(), true);
+        check(ci2_idx.ia_1based.size() == usize{1} && ci2_idx.ia_1based[0] == 2.0 && ci2_idx.ib_1based[0] == 1.0,
+              "set_op_indices_c64");
+        f64 tol_loc[3]{};
+        st::ismembertol_f64(tol_a, tol_s, 1e-3, tol_tf, tol_loc);
+        check(tol_loc[0] == 1.0 && tol_loc[1] == 1.0 && tol_loc[2] == 0.0, "ismembertol loc");
+    }
+
+    // 5. histc_strided, discretize_1d_ex, histcounts2_2d, splitapply_buckets, vec2ind, nn_dist, accumarray_c64
+    {
+        const f64 hc_in[6] = {0.5, 1.5, 2.5, 0.2, 1.8, 3.0};
+        const f64 hc_ed[4] = {0.0, 1.0, 2.0, 3.0};
+        f64 hc_cnt[8]{};
+        f64 hc_bin[6]{};
+        check(st::histc_strided(hc_in, hc_ed, usize{2}, usize{3}, usize{1}, hc_cnt, hc_bin).is_ok(),
+              "histc_strided ok");
+        check(hc_cnt[0] == 1.0 && hc_cnt[1] == 1.0 && hc_cnt[2] == 1.0 && hc_cnt[3] == 0.0, "histc_strided col0");
+        check(hc_cnt[4] == 1.0 && hc_cnt[5] == 1.0 && hc_cnt[6] == 0.0 && hc_cnt[7] == 1.0, "histc_strided col1");
+
+        const f64 disc_x[4] = {0.0, 1.0, 2.0, 3.0};
+        const f64 disc_e[4] = {0.0, 1.0, 2.0, 3.0};
+        f64 disc_l[4]{};
+        f64 disc_r[4]{};
+        check(st::discretize_1d_ex(disc_x, disc_e, false, disc_l).is_ok(), "discretize left");
+        check(st::discretize_1d_ex(disc_x, disc_e, true, disc_r).is_ok(), "discretize right");
+        check(disc_l[1] == 2.0 && disc_r[1] == 1.0 && disc_r[2] == 2.0, "discretize right boundary");
+        const f64 disc_vals[3] = {10.0, 20.0, 30.0};
+        f64 disc_mapped[4]{};
+        check(st::discretize_values_f64(disc_l, disc_vals, disc_mapped).is_ok(), "discretize_values");
+        check(disc_mapped[1] == 20.0, "discretize_values mapped");
+
+        const f64 h2x[4] = {0.2, 0.8, 1.2, 1.9};
+        const f64 h2y[4] = {0.5, 1.5, 0.5, 1.5};
+        const f64 xe[3] = {0.0, 1.0, 2.0};
+        const f64 ye[3] = {0.0, 1.0, 2.0};
+        f64 h2c[4]{};
+        f64 bx[4]{};
+        f64 by[4]{};
+        check(st::histcounts2_2d(h2x, h2y, xe, ye, st::HistNorm::Count,
+                                 keel::MutMatRef<f64>(h2c, usize{2}, usize{2}), bx, by).is_ok(),
+              "histcounts2_2d");
+        check(h2c[0] == 1.0 && h2c[1] == 1.0 && h2c[2] == 1.0 && h2c[3] == 1.0, "histcounts2_2d counts");
+        check(bx[0] == 1.0 && by[1] == 2.0, "histcounts2_2d bins");
+
+        st::Hist2BinSpec h2spec;
+        h2spec.has_num_bins = true;
+        h2spec.num_bins_x = 2.0;
+        h2spec.num_bins_y = 2.0;
+        keel::Array<f64> axe, aye;
+        check(st::histcounts2_auto_edges(h2x, h2y, h2spec, axe, aye).is_ok(), "histcounts2_auto_edges");
+        check(axe.size() == usize{3} && aye.size() == usize{3}, "histcounts2_auto_edges len");
+
+        const f64 sp_g[5] = {2.0, 1.0, nanv, 2.0, 0.0};
+        const auto sp_b = st::splitapply_buckets_f64(sp_g);
+        check(sp_b.gids.size() == usize{2} && sp_b.gids[0] == 1 && sp_b.gids[1] == 2, "splitapply_buckets gids");
+        check(sp_b.buckets[0].size() == usize{1} && sp_b.buckets[1].size() == usize{2}, "splitapply_buckets sizes");
+
+        const f64 v2i_m[6] = {0.0, 1.0, 0.0,  0.0, 0.0, 1.0};
+        f64 v2i_out[2]{};
+        st::vec2ind_f64(keel::MatRef<f64>(v2i_m, usize{3}, usize{2}), v2i_out);
+        check(v2i_out[0] == 2.0 && v2i_out[1] == 3.0, "vec2ind_f64");
+
+        const f64 w_m[6] = {1.0, 4.0, 2.0, 5.0, 3.0, 6.0}; // 2x3 col-major: [1 2 3; 4 5 6]
+        const f64 p_m[6] = {1.0, 2.0, 3.0, 0.0, 1.0, 2.0}; // 3x2 col-major: [1 0; 2 1; 3 2]
+        f64 d_out[4]{};
+        st::nn_dist_cross_f64(keel::MatRef<f64>(w_m, usize{2}, usize{3}),
+                              keel::MatRef<f64>(p_m, usize{3}, usize{2}),
+                              keel::MutMatRef<f64>(d_out, usize{2}, usize{2}));
+        check_near(d_out[0], 0.0, 1e-12, "nn_dist_cross_f64 (0,0)");
+        check_near(d_out[1], keel::sqrt(27.0), 1e-12, "nn_dist_cross_f64 (1,0)");
+        check_near(d_out[2], keel::sqrt(3.0), 1e-12, "nn_dist_cross_f64 (0,1)");
+        check_near(d_out[3], keel::sqrt(48.0), 1e-12, "nn_dist_cross_f64 (1,1)");
+
+        const f64 ac_subs[3] = {1.0, 2.0, 1.0};
+        const c64 ac_vals[3] = {c64{1.0, 2.0}, c64{3.0, -1.0}, c64{4.0, 1.0}};
+        const usize ac_shape[1] = {usize{2}};
+        c64 ac_out[2]{};
+        check(st::accumarray_c64(keel::MatRef<f64>(ac_subs, usize{3}, usize{1}), ac_vals, false, c64{},
+                                 ac_shape, st::AccumOp::Sum, c64{}, ac_out) == st::AccumError::Ok,
+              "accumarray_c64");
+        check_near(ac_out[0].real(), 5.0, 1e-12, "accumarray_c64 re0");
+        check_near(ac_out[0].imag(), 3.0, 1e-12, "accumarray_c64 im0");
     }
 }
 

@@ -5,6 +5,7 @@
 #include "keel/atomic.h"
 #include "keel/bits.h"
 #include "keel/core.h"
+#include "keel/hash_map.h"
 #include "keel/math.h"
 #include "keel/memory.h"
 #include "keel/thread_pool.h"
@@ -401,6 +402,51 @@ void group_assign_f64(ArrayRef<f64> g, Array<usize>& out_groups_1based,
     out_unique.assign(sorted.as_ref());
 }
 
+void group_assign_multi_f64(MatRef<f64> cols_mat, Array<usize>& out_groups_1based,
+                            Array<f64>& out_unique_colmajor, usize& out_n_unique,
+                            Allocator* alloc) {
+    const usize n_rows = cols_mat.rows();
+    const usize n_cols = cols_mat.cols();
+    out_groups_1based.assign(n_rows, usize{0});
+    out_unique_colmajor.clear();
+    out_n_unique = 0u;
+    if (n_rows == 0u || n_cols == 0u) return;
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    Array<u8> has_nan(n_rows, u8{0}, sa);
+    Array<usize> valid_rows(sa);
+    valid_rows.reserve(n_rows);
+    const f64* p = cols_mat.data();
+    for (usize r = 0u; r < n_rows; ++r) {
+        bool bad = false;
+        for (usize c = 0u; c < n_cols; ++c) {
+            if (is_nan(p[c * n_rows + r])) {
+                bad = true;
+                break;
+            }
+        }
+        if (bad) {
+            has_nan[r] = u8{1};
+        } else {
+            valid_rows.push_back(r);
+        }
+    }
+    if (valid_rows.empty()) return;
+
+    const usize nv = valid_rows.size();
+    Array<f64> valid_mat(nv * n_cols, sa);
+    gather_rows_f64(cols_mat, valid_rows.as_ref(),
+                    MutMatRef<f64>(valid_mat.as_mut_ref(), nv, n_cols));
+    const UniqueRowsResult ur = unique_rows_f64(
+        MatRef<f64>(valid_mat.as_ref(), nv, n_cols), false, false, true, alloc);
+    out_unique_colmajor = Array<f64>(ur.rows_colmajor.as_ref(), alloc);
+    out_n_unique = ur.out_rows;
+    for (usize k = 0u; k < nv; ++k) {
+        out_groups_1based[valid_rows[k]] = as<usize>(ur.ic_1based[k]);
+    }
+}
+
 GroupCountsResult groupcounts_f64(ArrayRef<f64> g, Allocator* alloc) {
     ArenaTemp scratch = get_scratch(alloc);
     Array<usize> groups(scratch.allocator());
@@ -794,6 +840,296 @@ Error grouptransform_f64(MatRef<f64> a, ArrayRef<f64> g, GroupTransformOp op,
     }
 
     return Error::ok();
+}
+
+AccumError accumarray_c64(MatRef<f64> subs, ArrayRef<c64> vals,
+                          bool val_is_scalar, c64 scalar_val,
+                          ArrayRef<usize> shape, AccumOp op,
+                          c64 fill_val, MutArrayRef<c64> out,
+                          Allocator* scratch_alloc) {
+    const usize n = subs.rows();
+    const usize d = (subs.cols() == 0u) ? usize{1} : subs.cols();
+    if (shape.size() < d) return AccumError::SizeRank;
+
+    usize total = shape.empty() ? usize{0} : usize{1};
+    for (usize i = 0u; i < shape.size(); ++i) total *= shape[i];
+    if (total == 0u || out.empty()) return AccumError::Ok;
+
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    auto touched = scratch.zero_slice<u8>(total);
+    const bool need_count = (op == AccumOp::Mean);
+    MutArrayRef<usize> count{};
+    if (need_count) count = scratch.zero_slice<usize>(total);
+
+    const f64* sub_ptr = subs.data();
+    const c64* val_ptr = val_is_scalar ? nullptr : vals.data();
+    c64* dst = out.data();
+    const c64 init = (op == AccumOp::Prod) ? c64(1.0, 0.0) : c64(0.0, 0.0);
+
+    for (usize r = 0u; r < n; ++r) {
+        usize lin = 0u;
+        usize stride = 1u;
+        for (usize c = 0u; c < d; ++c) {
+            usize s = 0u;
+            const AccumError err = to_sub_index_fast(sub_ptr[c * n + r], shape[c], as<f64>(shape[c]), s);
+            if (err != AccumError::Ok) return err;
+            lin += (s - 1u) * stride;
+            stride *= shape[c];
+        }
+        const c64 v = val_is_scalar ? scalar_val : val_ptr[r];
+        if (!touched[lin]) {
+            dst[lin] = (op == AccumOp::Prod) ? (init * v) : v;
+            touched[lin] = u8{1};
+        } else if (op == AccumOp::Prod) {
+            dst[lin] *= v;
+        } else {
+            dst[lin] += v;
+        }
+        if (need_count) ++count[lin];
+    }
+
+    for (usize i = 0u; i < total; ++i) {
+        if (!touched[i]) {
+            dst[i] = fill_val;
+        } else if (need_count && count[i] > 0u) {
+            dst[i] /= as<f64>(count[i]);
+        }
+    }
+    return AccumError::Ok;
+}
+
+AccumError accum_group_buckets_f64(MatRef<f64> subs, ArrayRef<f64> vals,
+                                   bool val_is_scalar, f64 scalar_val,
+                                   ArrayRef<usize> shape,
+                                   AccumBucketsResult& out,
+                                   Allocator* scratch_alloc) {
+    const usize n = subs.rows();
+    const usize d = (subs.cols() == 0u) ? usize{1} : subs.cols();
+    if (shape.size() < d) return AccumError::SizeRank;
+
+    usize total = shape.empty() ? usize{0} : usize{1};
+    for (usize i = 0u; i < shape.size(); ++i) total *= shape[i];
+    out.total_cells = total;
+    out.counts.assign(total, usize{0});
+    out.offsets.assign(total + 1u, usize{0});
+    out.ordered.resize(n);
+    if (total == 0u || n == 0u) return AccumError::Ok;
+
+    ArenaTemp scratch = get_scratch(scratch_alloc);
+    Array<usize> lins(n, scratch.allocator());
+    const f64* sub_ptr = subs.data();
+    for (usize r = 0u; r < n; ++r) {
+        usize lin = 0u;
+        usize stride = 1u;
+        for (usize c = 0u; c < d; ++c) {
+            usize s = 0u;
+            const AccumError err = to_sub_index_fast(sub_ptr[c * n + r], shape[c], as<f64>(shape[c]), s);
+            if (err != AccumError::Ok) return err;
+            lin += (s - 1u) * stride;
+            stride *= shape[c];
+        }
+        lins[r] = lin;
+        ++out.counts[lin];
+    }
+    for (usize i = 0u; i < total; ++i) {
+        out.offsets[i + 1u] = out.offsets[i] + out.counts[i];
+    }
+    Array<usize> cur(total, usize{0}, scratch.allocator());
+    const f64* val_ptr = val_is_scalar ? nullptr : vals.data();
+    for (usize r = 0u; r < n; ++r) {
+        const usize c = lins[r];
+        out.ordered[out.offsets[c] + cur[c]++] = val_is_scalar ? scalar_val : val_ptr[r];
+    }
+    return AccumError::Ok;
+}
+
+void group_assign_str(ArrayRef<String> g, Array<usize>& out_groups_1based,
+                      Array<String>& out_unique, Allocator* alloc) {
+    const usize n = g.size();
+    out_groups_1based.assign(n, usize{0});
+    out_unique.clear();
+    if (n == 0u) return;
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    HashMap<String, usize> rank_map(sa);
+    rank_map.reserve(n / 2u + 1u);
+    Array<StringRef> uniq_refs(sa);
+    uniq_refs.reserve(n);
+
+    for (usize i = 0u; i < n; ++i) {
+        const StringRef s = g[i].as_ref();
+        if (rank_map.try_insert(String::from(s, sa), usize{0}).inserted) {
+            uniq_refs.push_back(s);
+        }
+    }
+    keel::sort(uniq_refs.begin(), uniq_refs.end(), [](StringRef a, StringRef b) noexcept {
+        return a < b;
+    });
+    for (usize k = 0u; k < uniq_refs.size(); ++k) {
+        rank_map.put(String::from(uniq_refs[k], sa), k + 1u);
+        out_unique.push_back(String::from(uniq_refs[k], alloc));
+    }
+    for (usize i = 0u; i < n; ++i) {
+        if (const usize* r = rank_map.get(g[i].as_ref())) {
+            out_groups_1based[i] = *r;
+        }
+    }
+}
+
+GroupCountsStrResult groupcounts_str(ArrayRef<String> g, Allocator* alloc) {
+    GroupCountsStrResult res(alloc);
+    const usize n = g.size();
+    if (n == 0u) return res;
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<usize> groups(scratch.allocator());
+    group_assign_str(g, groups, res.groups, alloc);
+
+    const usize ng = res.groups.size();
+    Array<usize> cnt(ng, usize{0}, scratch.allocator());
+    for (usize i = 0u; i < n; ++i) {
+        if (groups[i] > 0u) ++cnt[groups[i] - 1u];
+    }
+    res.counts.resize(ng);
+    res.percents.resize(ng);
+    const f64 total = as<f64>(n);
+    for (usize i = 0u; i < ng; ++i) {
+        res.counts[i] = as<f64>(cnt[i]);
+        res.percents[i] = 100.0 * res.counts[i] / total;
+    }
+    return res;
+}
+
+GroupBucketsResult group_buckets_f64(ArrayRef<f64> g, Allocator* alloc) {
+    GroupBucketsResult out(alloc);
+    Array<usize> groups(alloc);
+    group_assign_f64(g, groups, out.unique_vals, alloc);
+
+    usize nan_count = 0u;
+    for (usize i = 0u; i < groups.size(); ++i) {
+        if (groups[i] == 0u) ++nan_count;
+    }
+    out.have_nan = (nan_count > 0u);
+    const usize n_groups = out.unique_vals.size() + (out.have_nan ? 1u : 0u);
+    out.buckets.reserve(n_groups);
+    for (usize i = 0u; i < n_groups; ++i) {
+        out.buckets.push_back(Array<usize>(alloc));
+    }
+    for (usize i = 0u; i < groups.size(); ++i) {
+        const usize gi = (groups[i] == 0u) ? out.unique_vals.size() : (groups[i] - 1u);
+        out.buckets[gi].push_back(i);
+    }
+    return out;
+}
+
+SplitapplyBucketsResult splitapply_buckets_f64(ArrayRef<f64> g, Allocator* alloc) {
+    SplitapplyBucketsResult out(alloc);
+    const usize n = g.size();
+    if (n == 0u) return out;
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+    HashMap<i32, usize> pos_by_gid(sa);
+    pos_by_gid.reserve(n / 2u + 1u);
+    Array<Array<usize>> raw_buckets(sa);
+
+    for (usize i = 0u; i < n; ++i) {
+        const f64 gd = g[i];
+        if (is_nan(gd)) continue;
+        const i32 gid = as<i32>(gd);
+        if (gid <= 0) continue;
+        if (const usize* pos = pos_by_gid.get(gid)) {
+            raw_buckets[*pos].push_back(i);
+        } else {
+            const usize np = raw_buckets.size();
+            pos_by_gid.put(gid, np);
+            out.gids.push_back(gid);
+            raw_buckets.push_back(Array<usize>(sa));
+            raw_buckets[np].push_back(i);
+        }
+    }
+    if (out.gids.empty()) return out;
+
+    keel::sort(out.gids.begin(), out.gids.end());
+    out.buckets.reserve(out.gids.size());
+    for (usize k = 0u; k < out.gids.size(); ++k) {
+        const usize* pos = pos_by_gid.get(out.gids[k]);
+        out.buckets.push_back(Array<usize>(raw_buckets[*pos].as_ref(), alloc));
+    }
+    return out;
+}
+
+void gather_rows_f64(MatRef<f64> src, ArrayRef<usize> row_indices, MutMatRef<f64> dst) noexcept {
+    const usize kr = row_indices.size();
+    const usize nc = src.cols();
+    const usize sr = src.rows();
+    const usize dr = dst.rows();
+    const f64* sp = src.data();
+    f64* dp = dst.data();
+    for (usize c = 0u; c < nc; ++c) {
+        const f64* sc = sp + c * sr;
+        f64* dc = dp + c * dr;
+        for (usize j = 0u; j < kr; ++j) {
+            dc[j] = sc[row_indices[j]];
+        }
+    }
+}
+
+void gather_col_rows_f64(MatRef<f64> src, usize col, ArrayRef<usize> row_indices,
+                         MutArrayRef<f64> dst) noexcept {
+    const usize sr = src.rows();
+    const f64* sc = src.data() + col * sr;
+    f64* dp = dst.data();
+    for (usize j = 0u; j < row_indices.size(); ++j) {
+        dp[j] = sc[row_indices[j]];
+    }
+}
+
+void scatter_col_rows_f64(ArrayRef<f64> vals, ArrayRef<usize> row_indices, usize col,
+                          MutMatRef<f64> dst) noexcept {
+    const usize dr = dst.rows();
+    f64* dc = dst.data() + col * dr;
+    for (usize j = 0u; j < row_indices.size(); ++j) {
+        dc[row_indices[j]] = vals[j];
+    }
+}
+
+void scatter_col_scalar_f64(f64 val, ArrayRef<usize> row_indices, usize col,
+                            MutMatRef<f64> dst) noexcept {
+    const usize dr = dst.rows();
+    f64* dc = dst.data() + col * dr;
+    for (usize j = 0u; j < row_indices.size(); ++j) {
+        dc[row_indices[j]] = val;
+    }
+}
+
+void gather_vec_f64(ArrayRef<f64> src, ArrayRef<usize> indices, MutArrayRef<f64> dst) noexcept {
+    for (usize j = 0u; j < indices.size(); ++j) {
+        dst[j] = src[indices[j]];
+    }
+}
+
+void vec2ind_f64(MatRef<f64> x, MutArrayRef<f64> out) noexcept {
+    const usize rows = x.rows();
+    const usize cols = x.cols();
+    const f64* p = x.data();
+    if (rows == 1u) {
+        for (usize j = 0u; j < cols; ++j) {
+            out[j] = (p[j] > 0.5) ? 1.0 : kNaN;
+        }
+        return;
+    }
+    for (usize j = 0u; j < cols; ++j) {
+        f64 best = kNaN;
+        for (usize i = 0u; i < rows; ++i) {
+            if (p[i + j * rows] > 0.5) {
+                best = as<f64>(i + 1u);
+                break;
+            }
+        }
+        out[j] = best;
+    }
 }
 
 } // namespace stem::stats

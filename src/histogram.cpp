@@ -544,4 +544,281 @@ Error histc_2d(MatRef<f64> x, ArrayRef<f64> edges, i32 dim, MutMatRef<f64> out_c
     return Error::ok();
 }
 
+Error histc_strided(ArrayRef<f64> x, ArrayRef<f64> edges,
+                    usize outer, usize dim_len, usize inner,
+                    MutArrayRef<f64> out_counts,
+                    MutArrayRef<f64> out_bin_1based) noexcept {
+    const usize n_edges = edges.size();
+    if (n_edges < 2u || !is_nondecreasing(edges)) return Error{ErrorCode::InvalidArgument};
+    const usize total_in = outer * dim_len * inner;
+    const usize total_out = outer * n_edges * inner;
+    if (x.size() != total_in || out_counts.size() != total_out) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_bin_1based.empty() && out_bin_1based.size() != total_in) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    f64* dst = out_counts.data();
+    if (total_out > 0u) fill_n(dst, total_out, 0.0);
+    if (total_in == 0u) return Error::ok();
+
+    const f64* xp = x.data();
+    const f64* e = edges.data();
+    f64* bp = out_bin_1based.empty() ? nullptr : out_bin_1based.data();
+    for (usize o = 0u; o < outer; ++o) {
+        const usize in_base = o * dim_len * inner;
+        const usize out_base = o * n_edges * inner;
+        for (usize d = 0u; d < dim_len; ++d) {
+            for (usize i = 0u; i < inner; ++i) {
+                const usize lin = in_base + d * inner + i;
+                const usize b = histc_bin(xp[lin], e, n_edges);
+                if (b != Limits<usize>::kMax) {
+                    dst[out_base + b * inner + i] += 1.0;
+                    if (bp != nullptr) bp[lin] = as<f64>(b + 1u);
+                } else if (bp != nullptr) {
+                    bp[lin] = 0.0;
+                }
+            }
+        }
+    }
+    return Error::ok();
+}
+
+namespace {
+
+[[nodiscard]] inline usize find_bin_general_right(f64 v, const f64* e, usize n_edges,
+                                                  usize n_bins, f64 e0) noexcept {
+    if (v == e0) return usize{0};
+    if (n_bins <= 8u) {
+        usize bin = 0u;
+        while (bin + 1u < n_bins && e[bin + 1u] < v) ++bin;
+        return bin;
+    }
+    const f64* it = keel::lower_bound(e, e + n_edges, v);
+    const usize pos = as<usize>(it - e);
+    return (pos > 0u) ? (pos - 1u) : usize{0};
+}
+
+[[nodiscard]] inline usize find_bin_uniform_right(f64 v, const f64* e, usize n_bins,
+                                                  f64 e0, f64 inv_step) noexcept {
+    if (v == e0) return usize{0};
+    usize bin = as<usize>((v - e0) * inv_step);
+    if (bin >= n_bins) bin = n_bins - 1u;
+    while (bin + 1u < n_bins && e[bin + 1u] < v) ++bin;
+    while (bin > 0u && v <= e[bin]) --bin;
+    return bin;
+}
+
+} // namespace
+
+Error discretize_1d_ex(ArrayRef<f64> x, ArrayRef<f64> edges, bool included_right,
+                       MutArrayRef<f64> out_bins_1based) noexcept {
+    if (!included_right) {
+        return discretize_1d(x, edges, out_bins_1based);
+    }
+    const usize n_edges = edges.size();
+    if (n_edges < 2u || !is_nondecreasing(edges)) return Error{ErrorCode::InvalidArgument};
+    if (out_bins_1based.size() != x.size()) return Error{ErrorCode::InvalidArgument};
+    const usize n = x.size();
+    if (n == 0u) return Error::ok();
+
+    const usize n_bins = n_edges - 1u;
+    const f64* xp = x.data();
+    const f64* e = edges.data();
+    const f64 e0 = e[0];
+    const f64 e_last = e[n_bins];
+    f64* dst = out_bins_1based.data();
+
+    f64 step = 0.0;
+    if (edges_uniform(e, n_edges, step)) {
+        const f64 inv_step = 1.0 / step;
+        for (usize i = 0u; i < n; ++i) {
+            const f64 v = xp[i];
+            dst[i] = (v >= e0 && v <= e_last)
+                         ? as<f64>(find_bin_uniform_right(v, e, n_bins, e0, inv_step) + 1u)
+                         : kNaN;
+        }
+    } else {
+        for (usize i = 0u; i < n; ++i) {
+            const f64 v = xp[i];
+            dst[i] = (v >= e0 && v <= e_last)
+                         ? as<f64>(find_bin_general_right(v, e, n_edges, n_bins, e0) + 1u)
+                         : kNaN;
+        }
+    }
+    return Error::ok();
+}
+
+Array<f64> discretize_auto_edges(ArrayRef<f64> x, usize n_bins, Allocator* alloc) {
+    HistBinSpec spec;
+    spec.has_num_bins = true;
+    spec.num_bins = as<f64>(max<usize>(n_bins, 1u));
+    return hist_auto_edges(x, spec, alloc);
+}
+
+Error discretize_values_f64(ArrayRef<f64> bins_1based, ArrayRef<f64> values,
+                            MutArrayRef<f64> out) noexcept {
+    if (bins_1based.size() != out.size()) return Error{ErrorCode::InvalidArgument};
+    const usize n = bins_1based.size();
+    const usize nv = values.size();
+    for (usize i = 0u; i < n; ++i) {
+        const f64 b = bins_1based[i];
+        if (is_nan(b)) {
+            out[i] = kNaN;
+        } else {
+            const usize idx = as<usize>(b);
+            if (idx == 0u || idx > nv) return Error{ErrorCode::InvalidArgument};
+            out[i] = values[idx - 1u];
+        }
+    }
+    return Error::ok();
+}
+
+Error histcounts2_auto_edges(ArrayRef<f64> x, ArrayRef<f64> y,
+                             const Hist2BinSpec& spec,
+                             Array<f64>& out_xedges,
+                             Array<f64>& out_yedges,
+                             Allocator* alloc) {
+    if (x.size() != y.size()) return Error{ErrorCode::InvalidArgument};
+    HistBinSpec sx;
+    sx.method = spec.x_method;
+    sx.has_num_bins = spec.has_num_bins;
+    sx.num_bins = spec.num_bins_x;
+    sx.has_bin_width = spec.has_bin_width;
+    sx.bin_width = spec.bin_width_x;
+    sx.has_bin_limits = spec.has_x_limits;
+    sx.lim_lo = spec.x_lim_lo;
+    sx.lim_hi = spec.x_lim_hi;
+
+    HistBinSpec sy;
+    sy.method = spec.y_method;
+    sy.has_num_bins = spec.has_num_bins;
+    sy.num_bins = spec.num_bins_y;
+    sy.has_bin_width = spec.has_bin_width;
+    sy.bin_width = spec.bin_width_y;
+    sy.has_bin_limits = spec.has_y_limits;
+    sy.lim_lo = spec.y_lim_lo;
+    sy.lim_hi = spec.y_lim_hi;
+
+    out_xedges = hist_auto_edges(x, sx, alloc);
+    out_yedges = hist_auto_edges(y, sy, alloc);
+    return Error::ok();
+}
+
+Error histcounts2_2d(ArrayRef<f64> x, ArrayRef<f64> y,
+                     ArrayRef<f64> xedges, ArrayRef<f64> yedges,
+                     HistNorm norm,
+                     MutMatRef<f64> out_counts,
+                     MutArrayRef<f64> out_binx_1based,
+                     MutArrayRef<f64> out_biny_1based) noexcept {
+    if (x.size() != y.size()) return Error{ErrorCode::InvalidArgument};
+    const usize nxe = xedges.size();
+    const usize nye = yedges.size();
+    if (nxe < 2u || nye < 2u || !is_nondecreasing(xedges) || !is_nondecreasing(yedges)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize nx = nxe - 1u;
+    const usize ny = nye - 1u;
+    if (out_counts.rows() != nx || out_counts.cols() != ny) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize n = x.size();
+    if (!out_binx_1based.empty() && out_binx_1based.size() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_biny_1based.empty() && out_biny_1based.size() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    f64* c = out_counts.data();
+    fill_n(c, nx * ny, 0.0);
+
+    const f64* xp = x.data();
+    const f64* yp = y.data();
+    const f64* xe = xedges.data();
+    const f64* ye = yedges.data();
+    const f64 xe0 = xe[0];
+    const f64 xe_last = xe[nx];
+    const f64 ye0 = ye[0];
+    const f64 ye_last = ye[ny];
+    f64* bxp = out_binx_1based.empty() ? nullptr : out_binx_1based.data();
+    f64* byp = out_biny_1based.empty() ? nullptr : out_biny_1based.data();
+
+    f64 xstep = 0.0;
+    f64 ystep = 0.0;
+    const bool x_uni = edges_uniform(xe, nxe, xstep);
+    const bool y_uni = edges_uniform(ye, nye, ystep);
+    const f64 x_inv = x_uni ? (1.0 / xstep) : 0.0;
+    const f64 y_inv = y_uni ? (1.0 / ystep) : 0.0;
+
+    for (usize i = 0u; i < n; ++i) {
+        const f64 vx = xp[i];
+        const f64 vy = yp[i];
+        const bool x_ok = (vx >= xe0 && vx <= xe_last);
+        const bool y_ok = (vy >= ye0 && vy <= ye_last);
+        if (x_ok && y_ok) {
+            const usize bx = x_uni ? find_bin_uniform(vx, xe, nx, xe0, xe_last, x_inv)
+                                   : find_bin_general(vx, xe, nxe, nx, xe_last);
+            const usize by = y_uni ? find_bin_uniform(vy, ye, ny, ye0, ye_last, y_inv)
+                                   : find_bin_general(vy, ye, nye, ny, ye_last);
+            c[bx + by * nx] += 1.0;
+            if (bxp != nullptr) bxp[i] = as<f64>(bx + 1u);
+            if (byp != nullptr) byp[i] = as<f64>(by + 1u);
+        } else {
+            if (bxp != nullptr) bxp[i] = 0.0;
+            if (byp != nullptr) byp[i] = 0.0;
+        }
+    }
+
+    const f64 nf = as<f64>(n);
+    switch (norm) {
+    case HistNorm::Count:
+        break;
+    case HistNorm::Probability:
+        if (n > 0u) {
+            for (usize i = 0u; i < nx * ny; ++i) c[i] /= nf;
+        }
+        break;
+    case HistNorm::CountDensity:
+        for (usize j = 0u; j < ny; ++j) {
+            const f64 dy = ye[j + 1u] - ye[j];
+            for (usize i = 0u; i < nx; ++i) {
+                c[i + j * nx] /= ((xe[i + 1u] - xe[i]) * dy);
+            }
+        }
+        break;
+    case HistNorm::Pdf:
+        if (n > 0u) {
+            for (usize j = 0u; j < ny; ++j) {
+                const f64 dy = ye[j + 1u] - ye[j];
+                for (usize i = 0u; i < nx; ++i) {
+                    c[i + j * nx] /= (nf * (xe[i + 1u] - xe[i]) * dy);
+                }
+            }
+        }
+        break;
+    case HistNorm::CumCount:
+    case HistNorm::Cdf: {
+        for (usize j = 0u; j < ny; ++j) {
+            for (usize i = 1u; i < nx; ++i) {
+                c[i + j * nx] += c[(i - 1u) + j * nx];
+            }
+        }
+        for (usize j = 1u; j < ny; ++j) {
+            for (usize i = 0u; i < nx; ++i) {
+                c[i + j * nx] += c[i + (j - 1u) * nx];
+            }
+        }
+        if (norm == HistNorm::Cdf) {
+            for (usize i = 0u; i < nx * ny; ++i) {
+                c[i] = (n > 0u) ? (c[i] / nf) : 0.0;
+            }
+        }
+        break;
+    }
+    }
+    return Error::ok();
+}
+
 } // namespace stem::stats

@@ -728,4 +728,76 @@ Error mahal_qr(MatRef<f64> x_ref, MatRef<f64> y_query, MutArrayRef<f64> out_d2, 
     return Error::ok();
 }
 
+void nn_dist_self_f64(MatRef<f64> p, MutMatRef<f64> out) noexcept {
+    const usize r_len = p.rows();
+    const usize q_len = p.cols();
+    const f64* pd = p.data();
+    f64* zd = out.data();
+    for (usize q2 = 0u; q2 < q_len; ++q2) {
+        for (usize q1 = 0u; q1 < q_len; ++q1) {
+            f64 acc = 0.0;
+            for (usize r = 0u; r < r_len; ++r) {
+                const f64 diff = pd[r + q1 * r_len] - pd[r + q2 * r_len];
+                acc += diff * diff;
+            }
+            zd[q1 + q2 * q_len] = keel::sqrt(acc);
+        }
+    }
+}
+
+void nn_dist_self_c64(MatRef<c64> p, MutMatRef<c64> out) noexcept {
+    const usize r_len = p.rows();
+    const usize q_len = p.cols();
+    const c64* pd = p.data();
+    c64* zd = out.data();
+    for (usize q2 = 0u; q2 < q_len; ++q2) {
+        for (usize q1 = 0u; q1 < q_len; ++q1) {
+            c64 acc(0.0, 0.0);
+            for (usize r = 0u; r < r_len; ++r) {
+                const c64 diff = pd[r + q1 * r_len] - pd[r + q2 * r_len];
+                acc += diff * diff;
+            }
+            zd[q1 + q2 * q_len] = keel::sqrt(acc);
+        }
+    }
+}
+
+void nn_dist_cross_f64(MatRef<f64> w, MatRef<f64> p, MutMatRef<f64> out) noexcept {
+    const usize s_len = w.rows();
+    const usize r_len = w.cols();
+    const usize q_len = p.cols();
+    const f64* wd = w.data();
+    const f64* pd = p.data();
+    f64* zd = out.data();
+    for (usize q = 0u; q < q_len; ++q) {
+        for (usize s = 0u; s < s_len; ++s) {
+            f64 acc = 0.0;
+            for (usize r = 0u; r < r_len; ++r) {
+                const f64 diff = wd[s + r * s_len] - pd[r + q * r_len];
+                acc += diff * diff;
+            }
+            zd[s + q * s_len] = keel::sqrt(acc);
+        }
+    }
+}
+
+void nn_dist_cross_c64(MatRef<c64> w, MatRef<c64> p, MutMatRef<c64> out) noexcept {
+    const usize s_len = w.rows();
+    const usize r_len = w.cols();
+    const usize q_len = p.cols();
+    const c64* wd = w.data();
+    const c64* pd = p.data();
+    c64* zd = out.data();
+    for (usize q = 0u; q < q_len; ++q) {
+        for (usize s = 0u; s < s_len; ++s) {
+            c64 acc(0.0, 0.0);
+            for (usize r = 0u; r < r_len; ++r) {
+                const c64 diff = keel::conj(wd[s + r * s_len]) - pd[r + q * r_len];
+                acc += diff * diff;
+            }
+            zd[s + q * s_len] = keel::sqrt(acc);
+        }
+    }
+}
+
 } // namespace stem::stats
