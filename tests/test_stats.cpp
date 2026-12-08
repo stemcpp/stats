@@ -1697,6 +1697,55 @@ static void test_stage5b_kernels_and_drivers() {
     check(st::nct_pdf(1.5, 5.0, 1.5) > 0.0, "nct_pdf positive");
     check_near(st::ncf_cdf(st::ncf_inv(0.75, 4.0, 8.0, 2.0), 4.0, 8.0, 2.0), 0.75, 1e-10, "ncf_inv roundtrip");
     check(st::ncf_pdf(2.0, 4.0, 8.0, 2.0) > 0.0, "ncf_pdf positive");
+
+    // 7. Histogram auto-binning, normalization, discretize_1d & histc_1d / histc_2d
+    const f64 asc_edges[4] = {0.0, 1.0, 2.0, 3.0};
+    const f64 bad_edges[3] = {0.0, 2.0, 1.0};
+    check(st::is_nondecreasing(asc_edges), "is_nondecreasing true");
+    check(!st::is_nondecreasing(bad_edges), "is_nondecreasing false");
+
+    const f64 hx[6] = {-0.5, 0.0, 0.5, 1.5, 3.0, nanv};
+    f64 hcounts[3]{};
+    f64 hbins[6]{};
+    check(st::histcounts_1d(hx, asc_edges, st::HistNorm::Count, hcounts, hbins).is_ok(), "histcounts count");
+    check_near(hcounts[0], 2.0, 1e-12, "hc bin 0");
+    check_near(hcounts[1], 1.0, 1e-12, "hc bin 1");
+    check_near(hcounts[2], 1.0, 1e-12, "hc bin 2");
+    check_near(hbins[0], 0.0, 1e-12, "hc idx 0");
+    check_near(hbins[4], 3.0, 1e-12, "hc idx 4");
+    check_near(hbins[5], 0.0, 1e-12, "hc idx 5");
+
+    f64 hcdf[3]{};
+    check(st::histcounts_1d(hx, asc_edges, st::HistNorm::Cdf, hcdf).is_ok(), "histcounts cdf");
+    check_near(hcdf[2], 4.0 / 6.0, 1e-12, "hc cdf last");
+
+    f64 dbins[6]{};
+    check(st::discretize_1d(hx, asc_edges, dbins).is_ok(), "discretize ok");
+    check(keel::is_nan(dbins[0]) && keel::is_nan(dbins[5]), "discretize nan");
+    check_near(dbins[1], 1.0, 1e-12, "discretize in-range");
+
+    f64 hccounts[4]{};
+    f64 hcbins[6]{};
+    check(st::histc_1d(hx, asc_edges, hccounts, hcbins).is_ok(), "histc_1d ok");
+    check_near(hccounts[2], 0.0, 1e-12, "histc_1d bin 2");
+    check_near(hccounts[3], 1.0, 1e-12, "histc_1d exact last edge");
+    check_near(hcbins[4], 4.0, 1e-12, "histc_1d bin idx last");
+
+    // 2x2 matrix col-major: [[0.5, 2.0], [3.0, 5.0]]
+    const f64 hm[4] = {0.5, 3.0, 2.0, 5.0};
+    f64 hm_out[8]{};
+    f64 hm_bins[4]{};
+    check(st::histc_2d(keel::MatRef<f64>(hm, 2u, 2u), asc_edges, 2,
+                       keel::MutMatRef<f64>(hm_out, 2u, 4u), hm_bins)
+              .is_ok(),
+          "histc_2d dim=2 ok");
+    check_near(hm_out[0], 1.0, 1e-12, "histc_2d row 0 bin 0");
+    check_near(hm_out[5], 1.0, 1e-12, "histc_2d row 1 bin 2");
+
+    st::HistBinSpec spec{};
+    spec.method = st::HistBinMethod::Sturges;
+    const auto auto_e = st::hist_auto_edges(hm, spec);
+    check(auto_e.size() >= 2u && st::is_nondecreasing(auto_e.as_ref()), "hist_auto_edges");
 }
 
 } // namespace

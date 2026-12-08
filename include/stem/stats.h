@@ -1665,4 +1665,63 @@ void doubles_to_i32s(ArrayRef<f64> src, MutArrayRef<i32> dst) noexcept;
     MutArrayRef<f64> out_re, MutArrayRef<f64> out_im,
     MutArrayRef<u8> out_filled, Allocator* alloc = nullptr);
 
+// ============================================================================
+// Histogram Auto-Binning, Normalization, Discretize & Histc
+// ============================================================================
+
+/// Returns true if `x` is empty or non-decreasing without NaNs (`x[i] >= x[i - 1]`).
+[[nodiscard]] bool is_nondecreasing(ArrayRef<f64> x) noexcept;
+
+enum class HistBinMethod : u8 {
+    Auto = 0,
+    Scott,
+    Fd,
+    Integers,
+    Sturges,
+    Sqrt,
+};
+
+enum class HistNorm : u8 {
+    Count = 0,
+    Probability,
+    CountDensity,
+    Pdf,
+    CumCount,
+    Cdf,
+};
+
+struct HistBinSpec {
+    HistBinMethod method = HistBinMethod::Auto;
+    bool has_num_bins = false;
+    f64 num_bins = 0.0;
+    bool has_bin_width = false;
+    f64 bin_width = 0.0;
+    bool has_bin_limits = false;
+    f64 lim_lo = 0.0;
+    f64 lim_hi = 0.0;
+};
+
+/// Automatic histogram edge selection matching the reference binpicker / integer rules.
+[[nodiscard]] Array<f64> hist_auto_edges(ArrayRef<f64> x, const HistBinSpec& spec,
+                                         Allocator* alloc = nullptr);
+
+/// Single-pass 1-D histogram count with optional 1-based bin indices (`0.0` out-of-range/NaN) and normalization.
+[[nodiscard]] Error histcounts_1d(ArrayRef<f64> x, ArrayRef<f64> edges, HistNorm norm,
+                                  MutArrayRef<f64> out_counts,
+                                  MutArrayRef<f64> out_bin_1based = {}) noexcept;
+
+/// 1-D discretization assigning 1-based bin index (`NaN` for out-of-range/NaN elements).
+[[nodiscard]] Error discretize_1d(ArrayRef<f64> x, ArrayRef<f64> edges,
+                                  MutArrayRef<f64> out_bins_1based) noexcept;
+
+/// Legacy 1-D `histc` (`n_edges` bins where exact right endpoint lands in `n_edges - 1`).
+[[nodiscard]] Error histc_1d(ArrayRef<f64> x, ArrayRef<f64> edges,
+                             MutArrayRef<f64> out_counts,
+                             MutArrayRef<f64> out_bin_1based = {}) noexcept;
+
+/// Legacy 2-D `histc` along `dim == 1` (`n_edges x cols`) or `dim == 2` (`rows x n_edges`).
+[[nodiscard]] Error histc_2d(MatRef<f64> x, ArrayRef<f64> edges, i32 dim,
+                             MutMatRef<f64> out_counts,
+                             MutArrayRef<f64> out_bin_1based = {}) noexcept;
+
 } // namespace stem::stats

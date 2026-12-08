@@ -123,6 +123,7 @@ add_library(stem_stats STATIC
     src/resample_lhs_mv.cpp
     src/adf_regress_desc.cpp
     src/stats_drivers.cpp
+    src/histogram.cpp
 )
 add_library(stem::stats ALIAS stem_stats)
 
