@@ -1750,6 +1750,367 @@ static void test_stage5b_kernels_and_drivers() {
     check(auto_e.size() >= 2u && st::is_nondecreasing(auto_e.as_ref()), "hist_auto_edges");
 }
 
+void test_group_accum_and_setops() {
+    namespace st = stem::stats;
+    using keel::f64;
+    using keel::u8;
+    using keel::usize;
+    using keel::c64;
+    const f64 nanv = keel::kNaN;
+
+    // 1. accum_resolve_shape + accumarray_f64
+    {
+        keel::Array<usize> shape;
+        check(st::accum_resolve_shape(keel::MatRef<f64>{}, {}, shape) == st::AccumError::Ok,
+              "accum_resolve_shape empty");
+        check(shape.size() == usize{1} && shape[0] == usize{0},
+              "accum_resolve_shape empty dims");
+
+        const f64 subs_2c[2] = {1.0, 2.0};
+        const usize bad_user[1] = {usize{3}};
+        check(st::accum_resolve_shape(keel::MatRef<f64>(subs_2c, usize{1}, usize{2}), bad_user, shape) ==
+                  st::AccumError::SizeRank,
+              "accum_resolve_shape sizeRank");
+
+        const f64 subs_bad_int[2] = {1.0, 2.3};
+        check(st::accum_resolve_shape(keel::MatRef<f64>(subs_bad_int, usize{2}, usize{1}), {}, shape) ==
+                  st::AccumError::SubNotInteger,
+              "accum_resolve_shape subNotInteger");
+
+        const f64 subs_bad_rng[2] = {0.0, -1.0};
+        check(st::accum_resolve_shape(keel::MatRef<f64>(subs_bad_rng, usize{2}, usize{1}), {}, shape) ==
+                  st::AccumError::SubRange,
+              "accum_resolve_shape subRange");
+
+        // Near-integer tolerance + 2D subs + reducers
+        const f64 subs2d[8] = {1.0, 2.0 + 1e-11, 2.0, 1.0,
+                               1.0, 1.0,         1.0, 2.0};
+        check(st::accum_resolve_shape(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), {}, shape) == st::AccumError::Ok,
+              "accum_resolve_shape 2d ok");
+        check(shape.size() == usize{2} && shape[0] == usize{2} && shape[1] == usize{2},
+              "accum_resolve_shape 2d values");
+
+        const f64 vals2d[4] = {10.0, 2.0, 6.0, 5.0};
+        f64 out2d[4]{};
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), vals2d, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::Mean, -1.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d mean ok");
+        check_near(out2d[0], 10.0, 1e-12, "accumarray mean (1,1)");
+        check_near(out2d[1], 4.0, 1e-12, "accumarray mean (2,1)");
+        check_near(out2d[2], 5.0, 1e-12, "accumarray mean (1,2)");
+        check_near(out2d[3], -1.0, 1e-12, "accumarray mean fill");
+
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), vals2d, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::Max, 0.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d max ok");
+        check_near(out2d[1], 6.0, 1e-12, "accumarray max (2,1)");
+
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), vals2d, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::Min, 99.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d min ok");
+        check_near(out2d[1], 2.0, 1e-12, "accumarray min (2,1)");
+        check_near(out2d[3], 99.0, 1e-12, "accumarray min fill");
+
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), vals2d, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::Prod, 1.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d prod ok");
+        check_near(out2d[1], 12.0, 1e-12, "accumarray prod (2,1)");
+
+        const f64 bool_vals[4] = {1.0, 0.0, 1.0, 0.0};
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), bool_vals, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::All, 0.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d all ok");
+        check_near(out2d[0], 1.0, 1e-12, "accumarray all (1,1)");
+        check_near(out2d[1], 0.0, 1e-12, "accumarray all (2,1)");
+        check(st::accumarray_f64(keel::MatRef<f64>(subs2d, usize{4}, usize{2}), bool_vals, false, 0.0,
+                                 shape.as_ref(), st::AccumOp::Any, 0.0, out2d) == st::AccumError::Ok,
+              "accumarray 2d any ok");
+        check_near(out2d[1], 1.0, 1e-12, "accumarray any (2,1)");
+        check_near(out2d[2], 0.0, 1e-12, "accumarray any (1,2)");
+
+        // Parallel L2-resident 1D sum fast path (scalar u32 path & f64 vector path & deterministic bad row)
+        const usize big_n = usize{70000};
+        const usize big_bins = usize{16};
+        keel::Array<f64> big_subs(big_n);
+        keel::Array<f64> big_vals(big_n);
+        for (usize i = 0u; i < big_n; ++i) {
+            big_subs[i] = keel::as<f64>((i % big_bins) + 1u);
+            big_vals[i] = 2.5;
+        }
+        const usize par_shape[1] = {big_bins};
+        f64 par_out[16]{};
+        check(st::accumarray_f64(keel::MatRef<f64>(big_subs.as_ref(), big_n, usize{1}), {}, true, 3.0,
+                                 par_shape, st::AccumOp::Sum, 0.0, par_out) == st::AccumError::Ok,
+              "accumarray parallel scalar sum ok");
+        check_near(par_out[0], 3.0 * keel::as<f64>(big_n / big_bins), 1e-9, "accumarray parallel scalar bin 0");
+
+        check(st::accumarray_f64(keel::MatRef<f64>(big_subs.as_ref(), big_n, usize{1}), big_vals.as_ref(), false, 0.0,
+                                 par_shape, st::AccumOp::Sum, 0.0, par_out) == st::AccumError::Ok,
+              "accumarray parallel vec sum ok");
+        check_near(par_out[1], 2.5 * keel::as<f64>(big_n / big_bins), 1e-9, "accumarray parallel vec bin 1");
+
+        big_subs[usize{50000}] = 1.5;
+        big_subs[usize{60000}] = 999.0;
+        check(st::accumarray_f64(keel::MatRef<f64>(big_subs.as_ref(), big_n, usize{1}), {}, true, 1.0,
+                                 par_shape, st::AccumOp::Sum, 0.0, par_out) == st::AccumError::SubNotInteger,
+              "accumarray parallel deterministic earliest bad row");
+    }
+
+    // 2. Group operations
+    {
+        const f64 g_in[6] = {20.0, 10.0, nanv, 20.0, 10.0, nanv};
+        keel::Array<usize> g_ids;
+        keel::Array<f64> g_uniq;
+        st::group_assign_f64(g_in, g_ids, g_uniq);
+        check(g_uniq.size() == usize{2} && g_uniq[0] == 10.0 && g_uniq[1] == 20.0, "group_assign unique");
+        check(g_ids[0] == usize{2} && g_ids[1] == usize{1} && g_ids[2] == usize{0}, "group_assign ids");
+
+        const auto gc = st::groupcounts_f64(g_in);
+        check(gc.counts.size() == usize{3} && gc.counts[0] == 2.0 && gc.counts[1] == 2.0 && gc.counts[2] == 2.0,
+              "groupcounts counts");
+        check(keel::is_nan(gc.groups[2]), "groupcounts trailing NaN");
+        check_near(gc.percents[0], 100.0 / 3.0, 1e-12, "groupcounts percents");
+
+        // 6x2 col-major matrix
+        const f64 a_mat[12] = {1.0, 2.0, 10.0, 3.0, 4.0, 20.0,
+                               5.0, 6.0, 30.0, 7.0, 8.0, 40.0};
+        const f64 a_g[6] = {2.0, 1.0, nanv, 2.0, 1.0, nanv};
+        auto gs_mean = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                            st::GroupSummaryOp::Mean);
+        check(gs_mean.is_ok(), "groupsummary mean ok");
+        check(gs_mean->n_groups == usize{3} && gs_mean->n_cols == usize{2}, "groupsummary shape");
+        check_near(gs_mean->values[0], 3.0, 1e-12, "groupsummary g1 c0");
+        check_near(gs_mean->values[1], 2.0, 1e-12, "groupsummary g2 c0");
+        check_near(gs_mean->values[2], 15.0, 1e-12, "groupsummary nan c0");
+        check_near(gs_mean->values[3], 7.0, 1e-12, "groupsummary g1 c1");
+
+        auto gs_bad = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), g_uniq.as_ref(),
+                                           st::GroupSummaryOp::Sum);
+        check(gs_bad.is_err(), "groupsummary bad g len");
+
+        // grouptransform linearfill
+        const f64 lf_in[5] = {1.0, nanv, nanv, 4.0, nanv};
+        const f64 lf_g[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+        f64 lf_out[5]{};
+        check(st::grouptransform_f64(keel::MatRef<f64>(lf_in, usize{5}, usize{1}), lf_g,
+                                     st::GroupTransformOp::LinearFill,
+                                     keel::MutMatRef<f64>(lf_out, usize{5}, usize{1}))
+                  .is_ok(),
+              "grouptransform linearfill ok");
+        check_near(lf_out[1], 2.0, 1e-12, "grouptransform linearfill interp 1");
+        check_near(lf_out[2], 3.0, 1e-12, "grouptransform linearfill interp 2");
+        check_near(lf_out[4], 5.0, 1e-12, "grouptransform linearfill extrap");
+
+        f64 zs_out[12]{};
+        check(st::grouptransform_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                     st::GroupTransformOp::ZScore,
+                                     keel::MutMatRef<f64>(zs_out, usize{6}, usize{2}))
+                  .is_ok(),
+              "grouptransform zscore ok");
+        check_near(zs_out[0] + zs_out[3], 0.0, 1e-12, "grouptransform zscore zero sum");
+
+        auto gs_med = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Median);
+        check(gs_med.is_ok() && gs_med->values[0] == 3.0 && gs_med->values[2] == 15.0, "groupsummary median");
+        auto gs_max = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Max);
+        check(gs_max.is_ok() && gs_max->values[0] == 4.0 && gs_max->values[2] == 20.0, "groupsummary max");
+        auto gs_min = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Min);
+        check(gs_min.is_ok() && gs_min->values[0] == 2.0 && gs_min->values[2] == 10.0, "groupsummary min");
+        auto gs_var = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Var);
+        auto gs_std = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Std);
+        check(gs_var.is_ok() && gs_std.is_ok(), "groupsummary var/std ok");
+        check_near(gs_var->values[0], 2.0, 1e-12, "groupsummary var");
+        check_near(gs_std->values[0], keel::sqrt(2.0), 1e-12, "groupsummary std");
+        auto gs_nu = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                          st::GroupSummaryOp::NumUnique);
+        auto gs_nnz = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Nnz);
+        auto gs_mode = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                            st::GroupSummaryOp::Mode);
+        auto gs_all = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::All);
+        auto gs_any = st::groupsummary_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                           st::GroupSummaryOp::Any);
+        check(gs_nu.is_ok() && gs_nu->values[0] == 2.0, "groupsummary numunique");
+        check(gs_nnz.is_ok() && gs_nnz->values[0] == 2.0, "groupsummary nnz");
+        check(gs_mode.is_ok() && gs_mode->values[0] == 2.0, "groupsummary mode");
+        check(gs_all.is_ok() && gs_all->values[0] == 1.0, "groupsummary all");
+        check(gs_any.is_ok() && gs_any->values[0] == 1.0, "groupsummary any");
+
+        f64 gt_out[12]{};
+        check(st::grouptransform_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                     st::GroupTransformOp::MeanCenter,
+                                     keel::MutMatRef<f64>(gt_out, usize{6}, usize{2})).is_ok(),
+              "grouptransform meancenter");
+        check_near(gt_out[0], -1.0, 1e-12, "grouptransform meancenter val");
+        check(st::grouptransform_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                     st::GroupTransformOp::Norm,
+                                     keel::MutMatRef<f64>(gt_out, usize{6}, usize{2})).is_ok(),
+              "grouptransform norm");
+        check_near(gt_out[0], 1.0 / keel::sqrt(10.0), 1e-12, "grouptransform norm val");
+        check(st::grouptransform_f64(keel::MatRef<f64>(a_mat, usize{6}, usize{2}), a_g,
+                                     st::GroupTransformOp::Rescale,
+                                     keel::MutMatRef<f64>(gt_out, usize{6}, usize{2})).is_ok(),
+              "grouptransform rescale");
+        check_near(gt_out[0], 0.0, 1e-12, "grouptransform rescale lo");
+        check_near(gt_out[3], 1.0, 1e-12, "grouptransform rescale hi");
+        const f64 mf_in[4] = {2.0, nanv, 6.0, 10.0};
+        const f64 mf_g[4] = {1.0, 1.0, 1.0, 2.0};
+        f64 mf_out[4]{};
+        check(st::grouptransform_f64(keel::MatRef<f64>(mf_in, usize{4}, usize{1}), mf_g,
+                                     st::GroupTransformOp::MeanFill,
+                                     keel::MutMatRef<f64>(mf_out, usize{4}, usize{1})).is_ok(),
+              "grouptransform meanfill");
+        check_near(mf_out[1], 4.0, 1e-12, "grouptransform meanfill val");
+    }
+
+    // 3. Elementwise set ops
+    {
+        const f64 ux[7] = {3.0, nanv, 1.0, 3.0, 2.0, nanv, 1.0};
+        const auto u_sorted = st::unique_f64(ux, false);
+        check(u_sorted.size() == usize{5} && u_sorted[0] == 1.0 && u_sorted[2] == 3.0 &&
+                  keel::is_nan(u_sorted[3]) && keel::is_nan(u_sorted[4]),
+              "unique_f64 sorted");
+        const auto u_stable = st::unique_f64(ux, true);
+        check(u_stable.size() == usize{5} && u_stable[0] == 3.0 && keel::is_nan(u_stable[1]) &&
+                  u_stable[2] == 1.0 && u_stable[3] == 2.0,
+              "unique_f64 stable");
+
+        const auto u_idx = st::unique_indexed_f64(ux, false, true);
+        check(u_idx.values.size() == usize{5} && u_idx.ia_1based[2] == 4.0 && u_idx.ic_1based[0] == 3.0,
+              "unique_indexed_f64 last");
+        const auto u_idx_st = st::unique_indexed_f64(ux, true, true);
+        check(u_idx_st.values.size() == usize{5} && keel::is_nan(u_idx_st.values[0]) &&
+                  u_idx_st.values[1] == 3.0 && u_idx_st.ia_1based[1] == 4.0 &&
+                  u_idx_st.values[4] == 1.0 && u_idx_st.ia_1based[4] == 7.0,
+              "unique_indexed_f64 stable+last");
+
+        const c64 cx[4] = {c64{0.0, 2.0}, c64{nanv, 1.0}, c64{2.0, 0.0}, c64{2.0, 0.0}};
+        const auto uc = st::unique_indexed_c64(cx, false, false);
+        check(uc.values.size() == usize{3} && uc.values[0] == c64{2.0, 0.0} &&
+                  uc.values[1] == c64{0.0, 2.0} && keel::is_nan(uc.values[2].real()),
+              "unique_indexed_c64 mag+angle+nan");
+        const auto uc_st = st::unique_indexed_c64(cx, true, true);
+        check(uc_st.values.size() == usize{3} && uc_st.values[0] == c64{0.0, 2.0} && uc_st.ia_1based[2] == 4.0,
+              "unique_indexed_c64 stable+last");
+
+        keel::Array<keel::String> sx;
+        sx.push_back(keel::String("b"));
+        sx.push_back(keel::String("a"));
+        sx.push_back(keel::String("b"));
+        const auto us = st::unique_indexed_str(sx.as_ref(), false, true);
+        check(us.values.size() == usize{2} && us.values[0] == "a" && us.values[1] == "b" &&
+                  us.ia_1based[1] == 3.0 && us.ic_1based[0] == 2.0,
+              "unique_indexed_str");
+        const auto us_st = st::unique_indexed_str(sx.as_ref(), true, true);
+        check(us_st.values.size() == usize{2} && us_st.values[0] == "b" && us_st.ia_1based[0] == 3.0,
+              "unique_indexed_str stable+last");
+
+        const f64 sa[4] = {3.0, 1.0, 2.0, nanv};
+        const f64 sb[3] = {2.0, 4.0, 1.0};
+        u8 tf[4]{};
+        f64 loc[4]{};
+        st::ismember_f64(sa, sb, tf, loc);
+        check(tf[0] == u8{0} && tf[1] == u8{1} && tf[2] == u8{1} && tf[3] == u8{0}, "ismember_f64 tf");
+        check_near(loc[1], 3.0, 1e-12, "ismember_f64 loc");
+
+        const auto sunion = st::set_op_f64(sa, sb, st::BinarySetOp::Union, false);
+        check(sunion.size() == usize{4} && sunion[0] == 1.0 && sunion[3] == 4.0, "set_op union");
+        const auto sinter = st::set_op_f64(sa, sb, st::BinarySetOp::Intersect, false);
+        check(sinter.size() == usize{2} && sinter[0] == 1.0 && sinter[1] == 2.0, "set_op intersect");
+        const auto sdiff = st::set_op_f64(sa, sb, st::BinarySetOp::Diff, false);
+        check(sdiff.size() == usize{1} && sdiff[0] == 3.0, "set_op diff");
+        const auto sxor = st::set_op_f64(sa, sb, st::BinarySetOp::Xor, false);
+        check(sxor.size() == usize{3} && sxor[0] == 3.0 && sxor[1] == 4.0 && keel::is_nan(sxor[2]), "set_op xor");
+        const auto idx_u = st::set_op_indices_f64(st::BinarySetOp::Union, sa, sb, sunion.as_ref(), true);
+        check(idx_u.ia_1based.size() == usize{3} && idx_u.ib_1based.size() == usize{1} &&
+                  idx_u.ib_1based[0] == 2.0,
+              "set_op_indices_f64 union");
+        const auto idx_i = st::set_op_indices_f64(st::BinarySetOp::Intersect, sa, sb, sinter.as_ref(), true);
+        check(idx_i.ia_1based.size() == usize{2} && idx_i.ib_1based.size() == usize{2} &&
+                  idx_i.ia_1based[0] == 2.0 && idx_i.ib_1based[0] == 3.0,
+              "set_op_indices_f64 intersect");
+
+        const c64 ca[2] = {c64{1.0, 1.0}, c64{2.0, 0.0}};
+        const c64 cb[2] = {c64{2.0, 0.0}, c64{0.0, 3.0}};
+        u8 ctf[2]{};
+        f64 cloc[2]{};
+        st::ismember_c64(ca, cb, ctf, cloc);
+        check(ctf[0] == u8{0} && ctf[1] == u8{1} && cloc[1] == 1.0, "ismember_c64");
+        const auto cu = st::set_op_c64(ca, cb, st::BinarySetOp::Union, false);
+        const auto ci = st::set_op_c64(ca, cb, st::BinarySetOp::Intersect, false);
+        const auto cd = st::set_op_c64(ca, cb, st::BinarySetOp::Diff, false);
+        const auto cxor = st::set_op_c64(ca, cb, st::BinarySetOp::Xor, false);
+        check(cu.size() == usize{3} && ci.size() == usize{1} && cd.size() == usize{1}, "set_op_c64 u/i/d");
+        check(cxor.size() == usize{2} && cxor[0] == c64{1.0, 1.0} && cxor[1] == c64{0.0, 3.0}, "set_op_c64 xor");
+    }
+
+    // 4. Row-wise set ops & tolerance queries
+    {
+        // 4x2 col-major: rows [3 1; 1 2; 3 1; nan 0]
+        const f64 rm[8] = {3.0, 1.0, 3.0, nanv,
+                           1.0, 2.0, 1.0, 0.0};
+        const auto ur = st::unique_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}), false, false, true);
+        check(ur.out_rows == usize{3} && ur.cols == usize{2}, "unique_rows out_rows");
+        check(ur.rows_colmajor[0] == 1.0 && ur.rows_colmajor[1] == 3.0 && keel::is_nan(ur.rows_colmajor[2]),
+              "unique_rows col 0");
+        check_near(ur.ia_1based[0], 2.0, 1e-12, "unique_rows ia");
+        const auto ur_st = st::unique_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}), true, true, true);
+        check(ur_st.out_rows == usize{3} && ur_st.rows_colmajor[0] == 1.0 &&
+                  ur_st.rows_colmajor[1] == 3.0 && ur_st.ia_1based[0] == 2.0 && ur_st.ia_1based[1] == 3.0,
+              "unique_rows stable+last");
+
+        // 2x2 col-major: rows [3 1; 9 9]
+        const f64 rb[4] = {3.0, 9.0, 1.0, 9.0};
+        u8 rtf[4]{};
+        f64 rloc[4]{};
+        st::ismember_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}),
+                              keel::MatRef<f64>(rb, usize{2}, usize{2}), rtf, rloc);
+        check(rtf[0] == u8{1} && rtf[1] == u8{0} && rtf[2] == u8{1} && rtf[3] == u8{0}, "ismember_rows tf");
+        check_near(rloc[0], 1.0, 1e-12, "ismember_rows loc");
+
+        const auto runion = st::set_op_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}),
+                                                keel::MatRef<f64>(rb, usize{2}, usize{2}),
+                                                st::BinarySetOp::Union, true);
+        check(runion.out_rows == usize{4}, "set_op_rows union");
+        const auto rinter = st::set_op_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}),
+                                                keel::MatRef<f64>(rb, usize{2}, usize{2}),
+                                                st::BinarySetOp::Intersect, true);
+        check(rinter.out_rows == usize{1} && rinter.ia_1based[0] == 1.0 && rinter.ib_1based[0] == 1.0,
+              "set_op_rows intersect");
+        const auto rdiff = st::set_op_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}),
+                                               keel::MatRef<f64>(rb, usize{2}, usize{2}),
+                                               st::BinarySetOp::Diff, true);
+        check(rdiff.out_rows == usize{2}, "set_op_rows diff");
+        const auto rxor = st::set_op_rows_f64(keel::MatRef<f64>(rm, usize{4}, usize{2}),
+                                              keel::MatRef<f64>(rb, usize{2}, usize{2}),
+                                              st::BinarySetOp::Xor, true);
+        check(rxor.out_rows == usize{3} && rxor.ia_1based.size() == usize{2} && rxor.ib_1based.size() == usize{1},
+              "set_op_rows xor");
+
+        const f64 au1[4] = {1.0, 2.0, nanv, nanv};
+        const f64 au2[4] = {1.0, 2.0, 1.0, nanv};
+        check(st::allunique_f64(au1), "allunique true");
+        check(!st::allunique_f64(au2), "allunique false");
+        check(st::numunique_f64(au1) == usize{4}, "numunique 4");
+
+        const f64 tol_a[3] = {1.0, 1.0001, 5.0};
+        const f64 tol_s[2] = {1.0, 2.0};
+        u8 tol_tf[3]{};
+        st::ismembertol_f64(tol_a, tol_s, 1e-3, tol_tf);
+        check(tol_tf[0] == u8{1} && tol_tf[1] == u8{1} && tol_tf[2] == u8{0}, "ismembertol");
+
+        const f64 ut_x[5] = {1.0, 1.0005, 1.002, nanv, 3.0};
+        const auto ut_out = st::uniquetol_f64(ut_x, 1e-3);
+        check(ut_out.size() == usize{3} && ut_out[0] == 1.0 && ut_out[1] == 3.0 && keel::is_nan(ut_out[2]),
+              "uniquetol");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1770,6 +2131,7 @@ int main(int argc, char** argv) {
     test_hardening_regressions();
     test_kde_ecdf_kendall_detrend_outliers();
     test_stage5b_kernels_and_drivers();
+    test_group_accum_and_setops();
     if (g_failures == 0) {
         keel::println("ALL stem::stats TESTS PASSED");
         return 0;

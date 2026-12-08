@@ -10,6 +10,7 @@
 #include "keel/memory.h"
 #include "keel/ref.h"
 #include "keel/result.h"
+#include "keel/string.h"
 
 namespace stem::stats {
 
@@ -30,6 +31,8 @@ using keel::MutMatRef;
 using keel::MutStridedVecRef;
 using keel::Result;
 using keel::StridedVecRef;
+using keel::String;
+using keel::StringRef;
 using keel::u32;
 using keel::u64;
 using keel::u8;
@@ -1723,5 +1726,174 @@ struct HistBinSpec {
 [[nodiscard]] Error histc_2d(MatRef<f64> x, ArrayRef<f64> edges, i32 dim,
                              MutMatRef<f64> out_counts,
                              MutArrayRef<f64> out_bin_1based = {}) noexcept;
+
+// ============================================================================
+// Group & Accumarray Kernels
+// ============================================================================
+
+enum class AccumOp : u8 { Sum = 0, Mean, Prod, Max, Min, Any, All };
+enum class AccumError : u8 { Ok = 0, SubRange, SubNotInteger, SubOutOfBounds, SizeRank };
+
+[[nodiscard]] AccumError accum_resolve_shape(MatRef<f64> subs, ArrayRef<usize> user_shape,
+                                             Array<usize>& out_shape) noexcept;
+
+[[nodiscard]] AccumError accumarray_f64(MatRef<f64> subs, ArrayRef<f64> vals,
+                                        bool val_is_scalar, f64 scalar_val,
+                                        ArrayRef<usize> shape, AccumOp op,
+                                        f64 fill_val, MutArrayRef<f64> out,
+                                        Allocator* scratch_alloc = nullptr);
+
+void group_assign_f64(ArrayRef<f64> g, Array<usize>& out_groups_1based,
+                      Array<f64>& out_unique, Allocator* alloc = nullptr);
+
+struct GroupCountsResult {
+    Array<f64> counts;
+    Array<f64> groups;
+    Array<f64> percents;
+    GroupCountsResult() noexcept = default;
+    explicit GroupCountsResult(Allocator* alloc) noexcept
+        : counts(alloc), groups(alloc), percents(alloc) {}
+};
+
+[[nodiscard]] GroupCountsResult groupcounts_f64(ArrayRef<f64> g, Allocator* alloc = nullptr);
+
+enum class GroupSummaryOp : u8 {
+    Sum = 0,
+    Mean,
+    Median,
+    Max,
+    Min,
+    Std,
+    Var,
+    NumUnique,
+    Nnz,
+    Mode,
+    All,
+    Any,
+};
+
+struct GroupSummaryResult {
+    Array<f64> values;
+    usize n_groups = 0;
+    usize n_cols = 0;
+    Array<f64> groups;
+    Array<f64> counts;
+    GroupSummaryResult() noexcept = default;
+    explicit GroupSummaryResult(Allocator* alloc) noexcept
+        : values(alloc), groups(alloc), counts(alloc) {}
+};
+
+[[nodiscard]] Result<GroupSummaryResult> groupsummary_f64(MatRef<f64> a, ArrayRef<f64> g,
+                                                          GroupSummaryOp op,
+                                                          Allocator* alloc = nullptr);
+
+enum class GroupTransformOp : u8 { ZScore = 0, Norm, MeanCenter, Rescale, MeanFill, LinearFill };
+
+[[nodiscard]] Error grouptransform_f64(MatRef<f64> a, ArrayRef<f64> g, GroupTransformOp op,
+                                       MutMatRef<f64> out, Allocator* scratch_alloc = nullptr);
+
+// ============================================================================
+// Elementwise & Row-wise Set Operations
+// ============================================================================
+
+[[nodiscard]] Array<f64> unique_f64(ArrayRef<f64> x, bool stable, Allocator* alloc = nullptr);
+
+struct UniqueIndexedF64 {
+    Array<f64> values;
+    Array<f64> ia_1based;
+    Array<f64> ic_1based;
+    UniqueIndexedF64() noexcept = default;
+    explicit UniqueIndexedF64(Allocator* alloc) noexcept
+        : values(alloc), ia_1based(alloc), ic_1based(alloc) {}
+};
+
+[[nodiscard]] UniqueIndexedF64 unique_indexed_f64(ArrayRef<f64> x, bool stable, bool last,
+                                                  Allocator* alloc = nullptr);
+
+struct UniqueIndexedC64 {
+    Array<c64> values;
+    Array<f64> ia_1based;
+    Array<f64> ic_1based;
+    UniqueIndexedC64() noexcept = default;
+    explicit UniqueIndexedC64(Allocator* alloc) noexcept
+        : values(alloc), ia_1based(alloc), ic_1based(alloc) {}
+};
+
+[[nodiscard]] UniqueIndexedC64 unique_indexed_c64(ArrayRef<c64> x, bool stable, bool last,
+                                                  Allocator* alloc = nullptr);
+
+struct UniqueIndexedStr {
+    Array<String> values;
+    Array<f64> ia_1based;
+    Array<f64> ic_1based;
+    UniqueIndexedStr() noexcept = default;
+    explicit UniqueIndexedStr(Allocator* alloc) noexcept
+        : values(alloc), ia_1based(alloc), ic_1based(alloc) {}
+};
+
+[[nodiscard]] UniqueIndexedStr unique_indexed_str(ArrayRef<String> x, bool stable, bool last,
+                                                  Allocator* alloc = nullptr);
+
+enum class BinarySetOp : u8 { Union = 0, Intersect, Diff, Xor };
+
+void ismember_f64(ArrayRef<f64> a, ArrayRef<f64> b, MutArrayRef<u8> out_tf,
+                  MutArrayRef<f64> out_loc_1based = {}, Allocator* scratch_alloc = nullptr);
+
+void ismember_c64(ArrayRef<c64> a, ArrayRef<c64> b, MutArrayRef<u8> out_tf,
+                  MutArrayRef<f64> out_loc_1based = {}, Allocator* scratch_alloc = nullptr);
+
+[[nodiscard]] Array<f64> set_op_f64(ArrayRef<f64> a, ArrayRef<f64> b, BinarySetOp op,
+                                    bool stable, Allocator* alloc = nullptr);
+
+[[nodiscard]] Array<c64> set_op_c64(ArrayRef<c64> a, ArrayRef<c64> b, BinarySetOp op,
+                                    bool stable, Allocator* alloc = nullptr);
+
+struct SetOpIndices {
+    Array<f64> ia_1based;
+    Array<f64> ib_1based;
+    SetOpIndices() noexcept = default;
+    explicit SetOpIndices(Allocator* alloc) noexcept
+        : ia_1based(alloc), ib_1based(alloc) {}
+};
+
+[[nodiscard]] SetOpIndices set_op_indices_f64(BinarySetOp op, ArrayRef<f64> a, ArrayRef<f64> b,
+                                              ArrayRef<f64> result, bool want_ib,
+                                              Allocator* alloc = nullptr);
+
+struct UniqueRowsResult {
+    Array<f64> rows_colmajor;
+    usize out_rows = 0;
+    usize cols = 0;
+    Array<f64> ia_1based;
+    Array<f64> ic_1based;
+    UniqueRowsResult() noexcept = default;
+    explicit UniqueRowsResult(Allocator* alloc) noexcept
+        : rows_colmajor(alloc), ia_1based(alloc), ic_1based(alloc) {}
+};
+
+[[nodiscard]] UniqueRowsResult unique_rows_f64(MatRef<f64> x, bool stable, bool last,
+                                               bool want_indices, Allocator* alloc = nullptr);
+
+void ismember_rows_f64(MatRef<f64> a, MatRef<f64> b, MutArrayRef<u8> out_tf,
+                       MutArrayRef<f64> out_loc_1based = {}, Allocator* scratch_alloc = nullptr);
+
+struct SetOpRowsResult {
+    Array<f64> rows_colmajor;
+    usize out_rows = 0;
+    usize cols = 0;
+    Array<f64> ia_1based;
+    Array<f64> ib_1based;
+    SetOpRowsResult() noexcept = default;
+    explicit SetOpRowsResult(Allocator* alloc) noexcept
+        : rows_colmajor(alloc), ia_1based(alloc), ib_1based(alloc) {}
+};
+
+[[nodiscard]] SetOpRowsResult set_op_rows_f64(MatRef<f64> a, MatRef<f64> b, BinarySetOp op,
+                                                bool want_indices, Allocator* alloc = nullptr);
+
+[[nodiscard]] bool allunique_f64(ArrayRef<f64> x, Allocator* scratch_alloc = nullptr);
+[[nodiscard]] usize numunique_f64(ArrayRef<f64> x, Allocator* scratch_alloc = nullptr);
+void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> out_tf) noexcept;
+[[nodiscard]] Array<f64> uniquetol_f64(ArrayRef<f64> x, f64 tol, Allocator* alloc = nullptr);
 
 } // namespace stem::stats

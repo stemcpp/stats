@@ -124,6 +124,8 @@ add_library(stem_stats STATIC
     src/adf_regress_desc.cpp
     src/stats_drivers.cpp
     src/histogram.cpp
+    src/group_accum.cpp
+    src/setops.cpp
 )
 add_library(stem::stats ALIAS stem_stats)
 
