@@ -820,4 +820,271 @@ Moments hyge_stat(f64 m, f64 big_k, f64 n) noexcept {
     return {mean_v, var_v};
 }
 
+// ============================================================================
+// Noncentral Student's t(nu, delta) & Noncentral Fisher F(nu1, nu2, delta)
+// ============================================================================
+
+f64 nct_pdf(f64 x, f64 nu, f64 delta) noexcept {
+    if (!(nu > 0.0) || is_nan(x) || is_nan(delta)) {
+        return qnan();
+    }
+    if (delta == 0.0) {
+        return t_pdf(x, nu);
+    }
+    if (x == 0.0) {
+        const f64 log_v = keel::lgamma(0.5 * (nu + 1.0)) - 0.5 * keel::log(nu * kPi) -
+                          keel::lgamma(0.5 * nu) - 0.5 * delta * delta;
+        return keel::exp(log_v);
+    }
+    const f64 npx2 = nu + x * x;
+    const f64 log_pref = 0.5 * nu * keel::log(nu) - 0.5 * delta * delta - 0.5 * keel::log(kPi) -
+                         keel::lgamma(0.5 * nu) - 0.5 * (nu + 1.0) * keel::log(npx2);
+    const f64 xd = x * delta;
+    const i32 sign_factor = (xd >= 0.0) ? 1 : -1;
+    const f64 log_t = keel::log(keel::abs(xd) * keel::sqrt(2.0));
+    const f64 half_log_npx2 = 0.5 * keel::log(npx2);
+
+    f64 sum = 0.0;
+    f64 abs_sum = 0.0;
+    i32 sign_k = 1;
+    constexpr i32 kMaxTerms = 2000;
+    for (i32 k = 0; k < kMaxTerms; ++k) {
+        const f64 kf = as<f64>(k);
+        const f64 log_termk = keel::lgamma(0.5 * (nu + kf + 1.0)) + kf * log_t -
+                              kf * half_log_npx2 - keel::lgamma(kf + 1.0);
+        const f64 abs_term = keel::exp(log_termk);
+        sum += as<f64>(sign_k) * abs_term;
+        abs_sum += abs_term;
+        if (k > 10 && abs_term < 1e-16 * abs_sum) {
+            break;
+        }
+        sign_k *= sign_factor;
+    }
+    f64 v = keel::exp(log_pref) * sum;
+    if (!is_finite(v) || v < 0.0) {
+        v = max(v, 0.0);
+    }
+    return v;
+}
+
+f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept {
+    if (!(nu > 0.0) || is_nan(x) || is_nan(delta)) {
+        return qnan();
+    }
+    if (delta == 0.0) {
+        return t_cdf(x, nu);
+    }
+    if (x < 0.0) {
+        return 1.0 - nct_cdf(-x, nu, -delta);
+    }
+    const f64 phi_neg_d = norm_cdf(-delta);
+    if (x == 0.0) {
+        return phi_neg_d;
+    }
+
+    const f64 y = (x * x) / (x * x + nu);
+    const f64 z = 0.5 * delta * delta;
+    const f64 e_neg_z = keel::exp(-z);
+    f64 alpha = e_neg_z;
+    f64 beta = (2.0 / keel::sqrt(kPi)) * e_neg_z;
+
+    f64 sum1 = 0.0;
+    f64 sum2 = 0.0;
+    constexpr i32 kMaxTerms = 2000;
+    for (i32 k = 0; k < kMaxTerms; ++k) {
+        const f64 kf = as<f64>(k);
+        const f64 i1 = stem::specfun::betainc(y, kf + 0.5, 0.5 * nu);
+        const f64 i2 = stem::specfun::betainc(y, kf + 1.0, 0.5 * nu);
+        const f64 t1 = alpha * i1;
+        const f64 t2 = beta * i2;
+        sum1 += t1;
+        sum2 += t2;
+        if (k > 10 && t1 < 1e-16 * (sum1 + 1e-300) && t2 < 1e-16 * (sum2 + 1e-300)) {
+            break;
+        }
+        alpha *= z / (kf + 1.0);
+        beta *= z / (kf + 1.5);
+    }
+
+    const f64 cdf = phi_neg_d + 0.5 * sum1 + (delta / (2.0 * keel::sqrt(2.0))) * sum2;
+    return min(1.0, max(0.0, cdf));
+}
+
+f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept {
+    if (!(nu > 0.0) || is_nan(p) || is_nan(delta) || p < 0.0 || p > 1.0) {
+        return qnan();
+    }
+    if (p == 0.0) {
+        return -pinf();
+    }
+    if (p == 1.0) {
+        return pinf();
+    }
+    if (delta == 0.0) {
+        return t_inv(p, nu);
+    }
+
+    f64 x = t_inv(p, nu) + delta;
+    if (!is_finite(x)) {
+        x = delta;
+    }
+
+    f64 lo = min(x - 1.0, delta - 50.0);
+    f64 hi = max(x + 1.0, delta + 50.0);
+    while (nct_cdf(lo, nu, delta) > p) {
+        lo -= max(1.0, keel::abs(lo));
+        if (!is_finite(lo)) {
+            break;
+        }
+    }
+    while (nct_cdf(hi, nu, delta) < p) {
+        hi += max(1.0, keel::abs(hi));
+        if (!is_finite(hi)) {
+            break;
+        }
+    }
+
+    for (i32 it = 0; it < 60; ++it) {
+        const f64 cdf = nct_cdf(x, nu, delta);
+        const f64 pdf = nct_pdf(x, nu, delta);
+        const f64 err = cdf - p;
+        if (keel::abs(err) < 1e-14) {
+            return x;
+        }
+        if (err > 0.0) {
+            hi = x;
+        } else {
+            lo = x;
+        }
+        f64 x_new = (pdf > 1e-300) ? (x - err / pdf) : (0.5 * (lo + hi));
+        if (!is_finite(x_new) || x_new <= lo || x_new >= hi) {
+            x_new = 0.5 * (lo + hi);
+        }
+        if (keel::abs(x_new - x) < 1e-14 * max(1.0, keel::abs(x_new))) {
+            return x_new;
+        }
+        x = x_new;
+    }
+    return x;
+}
+
+f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
+    if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(x)) {
+        return qnan();
+    }
+    if (x <= 0.0) {
+        return 0.0;
+    }
+    if (delta == 0.0) {
+        return f_pdf(x, nu1, nu2);
+    }
+
+    const f64 half_d = 0.5 * delta;
+    const f64 log_half_d = keel::log(half_d);
+    const f64 log_r = keel::log(nu1 / nu2);
+    const f64 log_x = keel::log(x);
+    const f64 log_one_plus_rx = keel::log1p(nu1 * x / nu2);
+
+    f64 sum = 0.0;
+    f64 abs_sum = 0.0;
+    constexpr i32 kMaxTerms = 2000;
+    for (i32 k = 0; k < kMaxTerms; ++k) {
+        const f64 kf = as<f64>(k);
+        const f64 a = 0.5 * nu1 + kf;
+        const f64 b = 0.5 * nu2;
+        const f64 log_beta = keel::lgamma(a) + keel::lgamma(b) - keel::lgamma(a + b);
+        const f64 log_term = -half_d + kf * log_half_d - keel::lgamma(kf + 1.0) +
+                             a * log_r + (a - 1.0) * log_x - (a + b) * log_one_plus_rx - log_beta;
+        const f64 t = keel::exp(log_term);
+        sum += t;
+        abs_sum += t;
+        if (k > 10 && t < 1e-16 * abs_sum) {
+            break;
+        }
+    }
+    return max(0.0, sum);
+}
+
+f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
+    if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(x)) {
+        return qnan();
+    }
+    if (x <= 0.0) {
+        return 0.0;
+    }
+    if (delta == 0.0) {
+        return f_cdf(x, nu1, nu2);
+    }
+
+    const f64 y = (nu1 * x) / (nu1 * x + nu2);
+    const f64 half_d = 0.5 * delta;
+    f64 weight = keel::exp(-half_d);
+    f64 sum = 0.0;
+    constexpr i32 kMaxTerms = 2000;
+    for (i32 k = 0; k < kMaxTerms; ++k) {
+        const f64 kf = as<f64>(k);
+        const f64 reg_beta = stem::specfun::betainc(y, 0.5 * nu1 + kf, 0.5 * nu2);
+        const f64 t = weight * reg_beta;
+        sum += t;
+        if (k > 5 && t < 1e-16 * (sum + 1e-300)) {
+            break;
+        }
+        weight *= half_d / (kf + 1.0);
+    }
+    return min(1.0, max(0.0, sum));
+}
+
+f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept {
+    if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(p) || p < 0.0 || p > 1.0) {
+        return qnan();
+    }
+    if (p == 0.0) {
+        return 0.0;
+    }
+    if (p == 1.0) {
+        return pinf();
+    }
+    if (delta == 0.0) {
+        return f_inv(p, nu1, nu2);
+    }
+
+    f64 x = f_inv(p, nu1, nu2);
+    if (!(x > 0.0) || !is_finite(x)) {
+        x = 1.0;
+    }
+    x *= (1.0 + delta / nu1);
+
+    f64 lo = 0.0;
+    f64 hi = max(x + 1.0, 50.0 * x + 50.0);
+    while (ncf_cdf(hi, nu1, nu2, delta) < p) {
+        hi *= 2.0;
+        if (!is_finite(hi)) {
+            break;
+        }
+    }
+
+    for (i32 it = 0; it < 80; ++it) {
+        const f64 cdf = ncf_cdf(x, nu1, nu2, delta);
+        const f64 pdf = ncf_pdf(x, nu1, nu2, delta);
+        const f64 err = cdf - p;
+        if (keel::abs(err) < 1e-14) {
+            return x;
+        }
+        if (err > 0.0) {
+            hi = x;
+        } else {
+            lo = x;
+        }
+        f64 x_new = (pdf > 1e-300) ? (x - err / pdf) : (0.5 * (lo + hi));
+        if (!is_finite(x_new) || x_new <= lo || x_new >= hi) {
+            x_new = 0.5 * (lo + hi);
+        }
+        if (keel::abs(x_new - x) < 1e-14 * max(1.0, keel::abs(x_new))) {
+            return x_new;
+        }
+        x = x_new;
+    }
+    return x;
+}
+
 } // namespace stem::stats

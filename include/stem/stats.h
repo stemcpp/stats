@@ -56,6 +56,11 @@ struct Moments {
 [[nodiscard]] f64 t_inv(f64 p, f64 nu) noexcept;
 [[nodiscard]] Moments t_stat(f64 nu) noexcept;
 
+// Noncentral Student's t(nu, delta), nu > 0
+[[nodiscard]] f64 nct_pdf(f64 x, f64 nu, f64 delta) noexcept;
+[[nodiscard]] f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept;
+[[nodiscard]] f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept;
+
 // Chi-squared(k), k >= 0 (k == 0 degenerate at 0)
 [[nodiscard]] f64 chi2_pdf(f64 x, f64 k) noexcept;
 [[nodiscard]] f64 chi2_cdf(f64 x, f64 k) noexcept;
@@ -67,6 +72,11 @@ struct Moments {
 [[nodiscard]] f64 f_cdf(f64 x, f64 v1, f64 v2) noexcept;
 [[nodiscard]] f64 f_inv(f64 p, f64 v1, f64 v2) noexcept;
 [[nodiscard]] Moments f_stat(f64 v1, f64 v2) noexcept;
+
+// Noncentral Fisher F(nu1, nu2, delta), nu1 > 0, nu2 > 0, delta >= 0
+[[nodiscard]] f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept;
+[[nodiscard]] f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept;
+[[nodiscard]] f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept;
 
 // Gamma(shape = a, scale = b), a >= 0, b > 0
 [[nodiscard]] f64 gam_pdf(f64 x, f64 a, f64 b = 1.0) noexcept;

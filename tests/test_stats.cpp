@@ -1691,6 +1691,12 @@ static void test_stage5b_kernels_and_drivers() {
           "fillmissing_series_run ok");
     check_near(fm_out[1], 2.0, 1e-12, "fillmissing_series_run interp");
     check(fm_filled[1] == u8{1} && fm_filled[0] == u8{0}, "fillmissing_series_run mask");
+
+    // 6. Noncentral t and F distributions
+    check_near(st::nct_cdf(st::nct_inv(0.75, 5.0, 1.5), 5.0, 1.5), 0.75, 1e-10, "nct_inv roundtrip");
+    check(st::nct_pdf(1.5, 5.0, 1.5) > 0.0, "nct_pdf positive");
+    check_near(st::ncf_cdf(st::ncf_inv(0.75, 4.0, 8.0, 2.0), 4.0, 8.0, 2.0), 0.75, 1e-10, "ncf_inv roundtrip");
+    check(st::ncf_pdf(2.0, 4.0, 8.0, 2.0) > 0.0, "ncf_pdf positive");
 }
 
 } // namespace
