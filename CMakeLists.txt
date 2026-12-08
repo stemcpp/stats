@@ -21,7 +21,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        4d7151744f7963edfaf5bb50a701efac344f769e
+        GIT_TAG        b2a0535ab512ae6d363905aad000e6f4dc52f352
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -44,7 +44,7 @@ if(NOT TARGET stem::specfun)
     FetchContent_Declare(
         stem_specfun
         GIT_REPOSITORY https://github.com/stemcpp/specfun.git
-        GIT_TAG        f22a6db3f5f83a314e0b9c1f08f46e2207a024a5
+        GIT_TAG        c1ac566718cfbd71af31f0955c43cf128ab5905f
     )
     FetchContent_MakeAvailable(stem_specfun)
 endif()
@@ -69,7 +69,7 @@ if(NOT TARGET keel::linalg)
     FetchContent_Declare(
         keel_linalg
         GIT_REPOSITORY https://github.com/keelcpp/linalg.git
-        GIT_TAG        05b51415563cb4f8976b5959ddd6f218a2c1f554
+        GIT_TAG        7ee803b5ab751077b08377e1b882604e75349db9
     )
     FetchContent_MakeAvailable(keel_linalg)
 endif()

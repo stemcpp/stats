@@ -1740,7 +1740,9 @@ static void test_stage5b_kernels_and_drivers() {
               .is_ok(),
           "histc_2d dim=2 ok");
     check_near(hm_out[0], 1.0, 1e-12, "histc_2d row 0 bin 0");
-    check_near(hm_out[5], 1.0, 1e-12, "histc_2d row 1 bin 2");
+    check_near(hm_out[4], 1.0, 1e-12, "histc_2d row 0 bin 2");
+    check_near(hm_out[5], 0.0, 1e-12, "histc_2d row 1 bin 2");
+    check_near(hm_out[7], 1.0, 1e-12, "histc_2d row 1 bin 3");
 
     st::HistBinSpec spec{};
     spec.method = st::HistBinMethod::Sturges;
