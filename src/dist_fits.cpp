@@ -17,9 +17,6 @@ namespace stem::stats {
 
 namespace {
 
-constexpr f64 kPi = 3.14159265358979323846;
-constexpr f64 kEulerGamma = 0.57721566490153286;
-
 f64 digamma_local(f64 x) noexcept {
     if (!(x > 0.0) || !is_finite(x)) {
         return Limits<f64>::quiet_nan();
@@ -484,7 +481,7 @@ Result<Fit2Result> wblfit(ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq
         if (!(sd_log > 0.0)) {
             return Error{ErrorCode::Singular};
         }
-        b = kPi / (sd_log * keel::sqrt(6.0));
+        b = keel::kPi / (sd_log * keel::sqrt(6.0));
         if (!(b > 0.1) || !is_finite(b)) {
             b = 1.0;
         }
@@ -547,7 +544,7 @@ Result<Fit2Result> wblfit(ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq
             v2 += f * u * d * d;
         }
         const f64 sd_log = keel::sqrt(v2 / nuw_init);
-        f64 bcur = kPi / (sd_log * keel::sqrt(6.0) + 1e-12);
+        f64 bcur = keel::kPi / (sd_log * keel::sqrt(6.0) + 1e-12);
         if (!(bcur > 0.05) || !is_finite(bcur)) {
             bcur = 1.0;
         }
@@ -811,11 +808,11 @@ Result<Fit2Result> evfit(ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq,
         var_uw = 1.0;
     }
 
-    f64 sigma = keel::sqrt(6.0 * var_uw) / kPi;
+    f64 sigma = keel::sqrt(6.0 * var_uw) / keel::kPi;
     if (!(sigma > 0.0) || !is_finite(sigma)) {
         sigma = 1.0;
     }
-    f64 mu = mean_uw + kEulerGamma * sigma;
+    f64 mu = mean_uw + keel::kEulerGamma * sigma;
 
     if (!has_cens && freq_trivial) {
         f64 sum = 0.0;
@@ -1087,7 +1084,7 @@ Result<Fit3Result> gevfit(ArrayRef<f64> x, f64 alpha, bool compute_ci, Allocator
         const f64 c = (2.0 * b1 - b0) / denom - kLn2Ln3;
         k_init = clamp(7.8590 * c + 2.9554 * c * c, -0.45, 0.45);
     }
-    f64 sigma_init = sample_sd * keel::sqrt(6.0) / kPi;
+    f64 sigma_init = sample_sd * keel::sqrt(6.0) / keel::kPi;
     if (keel::abs(k_init) < 1e-6) {
         sigma_init = (2.0 * b1 - b0) / keel::log(2.0);
     } else {
@@ -1096,11 +1093,11 @@ Result<Fit3Result> gevfit(ArrayRef<f64> x, f64 alpha, bool compute_ci, Allocator
         sigma_init = k_init * (2.0 * b1 - b0) / (gam_1pk * one_m_2nk);
     }
     if (!(sigma_init > 0.0) || !is_finite(sigma_init)) {
-        sigma_init = sample_sd * keel::sqrt(6.0) / kPi;
+        sigma_init = sample_sd * keel::sqrt(6.0) / keel::kPi;
     }
     f64 mu_init = 0.0;
     if (keel::abs(k_init) < 1e-6) {
-        mu_init = b0 - sigma_init * kEulerGamma;
+        mu_init = b0 - sigma_init * keel::kEulerGamma;
     } else {
         mu_init = b0 - sigma_init * (1.0 - stem::specfun::gamma(1.0 + k_init)) / k_init;
     }
@@ -1122,8 +1119,8 @@ Result<Fit3Result> gevfit(ArrayRef<f64> x, f64 alpha, bool compute_ci, Allocator
 
     if (!feasible(k_init, sigma_init, mu_init)) {
         k_init = 0.0;
-        sigma_init = sample_sd * keel::sqrt(6.0) / kPi;
-        mu_init = b0 - kEulerGamma * sigma_init;
+        sigma_init = sample_sd * keel::sqrt(6.0) / keel::kPi;
+        mu_init = b0 - keel::kEulerGamma * sigma_init;
     }
 
     f64 k = k_init;
@@ -1132,8 +1129,8 @@ Result<Fit3Result> gevfit(ArrayRef<f64> x, f64 alpha, bool compute_ci, Allocator
     f64 f_cur = nll_gev(k, sigma, mu, x);
     if (!is_finite(f_cur)) {
         k = 0.0;
-        sigma = sample_sd * keel::sqrt(6.0) / kPi;
-        mu = b0 - kEulerGamma * sigma;
+        sigma = sample_sd * keel::sqrt(6.0) / keel::kPi;
+        mu = b0 - keel::kEulerGamma * sigma;
         f_cur = nll_gev(k, sigma, mu, x);
     }
 

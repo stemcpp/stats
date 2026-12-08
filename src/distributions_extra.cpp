@@ -6,6 +6,7 @@
 #include "stem/stats.h"
 
 #include "keel/math.h"
+#include "stats_constants.h"
 #include "stem/specfun.h"
 
 using namespace keel;
@@ -14,15 +15,9 @@ namespace stem::stats {
 
 namespace {
 
-constexpr f64 kEulerConst = 0.5772156649015328606065;
-constexpr f64 kPiSqOver6 = 1.6449340668482264364724;
-
-inline f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-inline f64 pinf() noexcept { return Limits<f64>::infinity(); }
-
 inline f64 log_choose(f64 a, f64 b) noexcept {
     if (b < 0.0 || b > a) {
-        return -pinf();
+        return -keel::kInf;
     }
     return stem::specfun::gammaln(a + 1.0) - stem::specfun::gammaln(b + 1.0) - stem::specfun::gammaln(a - b + 1.0);
 }
@@ -38,7 +33,7 @@ inline bool hyge_params_ok(f64 m, f64 big_k, f64 n) noexcept {
 // to avoid Inf * 0 = NaN overflow in Rician and Noncentral Chi-squared densities.
 f64 besseli_scaled(f64 nu, f64 x) noexcept {
     if (x < 0.0 || is_nan(x) || is_nan(nu)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x == 0.0) {
         return (nu == 0.0) ? 1.0 : 0.0;
@@ -68,7 +63,7 @@ f64 besseli_scaled(f64 nu, f64 x) noexcept {
             break;
         }
     }
-    return sum / keel::sqrt(2.0 * kPi * x);
+    return sum / keel::sqrt(2.0 * keel::kPi * x);
 }
 
 } // namespace
@@ -79,7 +74,7 @@ f64 besseli_scaled(f64 nu, f64 x) noexcept {
 
 f64 gp_pdf(f64 x, f64 k, f64 sigma, f64 theta) noexcept {
     if (!(sigma > 0.0) || is_nan(x) || is_nan(k) || is_nan(theta)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return 0.0;
@@ -101,7 +96,7 @@ f64 gp_pdf(f64 x, f64 k, f64 sigma, f64 theta) noexcept {
 
 f64 gp_cdf(f64 x, f64 k, f64 sigma, f64 theta) noexcept {
     if (!(sigma > 0.0) || is_nan(x) || is_nan(k) || is_nan(theta)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return (x > 0.0) ? 1.0 : 0.0;
@@ -122,13 +117,13 @@ f64 gp_cdf(f64 x, f64 k, f64 sigma, f64 theta) noexcept {
 
 f64 gp_inv(f64 p, f64 k, f64 sigma, f64 theta) noexcept {
     if (!(sigma > 0.0) || !(p >= 0.0 && p <= 1.0) || is_nan(k) || is_nan(theta)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
         return theta;
     }
     if (p == 1.0) {
-        return (k < 0.0) ? (theta - sigma / k) : pinf();
+        return (k < 0.0) ? (theta - sigma / k) : keel::kInf;
     }
     const f64 ln1mp = keel::log1p(-p);
     if (k == 0.0) {
@@ -139,14 +134,14 @@ f64 gp_inv(f64 p, f64 k, f64 sigma, f64 theta) noexcept {
 
 Moments gp_stat(f64 k, f64 sigma, f64 theta) noexcept {
     if (!(sigma > 0.0) || is_nan(k) || is_nan(theta)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     if (!(k < 1.0)) {
-        return {pinf(), pinf()};
+        return {keel::kInf, keel::kInf};
     }
     const f64 m = theta + sigma / (1.0 - k);
     if (!(k < 0.5)) {
-        return {m, pinf()};
+        return {m, keel::kInf};
     }
     const f64 v = sigma * sigma / ((1.0 - k) * (1.0 - k) * (1.0 - 2.0 * k));
     return {m, v};
@@ -158,7 +153,7 @@ Moments gp_stat(f64 k, f64 sigma, f64 theta) noexcept {
 
 f64 ev_pdf(f64 x, f64 mu, f64 sigma) noexcept {
     if (!(sigma > 0.0) || is_nan(x) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return 0.0;
@@ -173,7 +168,7 @@ f64 ev_pdf(f64 x, f64 mu, f64 sigma) noexcept {
 
 f64 ev_cdf(f64 x, f64 mu, f64 sigma) noexcept {
     if (!(sigma > 0.0) || is_nan(x) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return (x > 0.0) ? 1.0 : 0.0;
@@ -184,22 +179,22 @@ f64 ev_cdf(f64 x, f64 mu, f64 sigma) noexcept {
 
 f64 ev_inv(f64 p, f64 mu, f64 sigma) noexcept {
     if (!(sigma > 0.0) || !(p >= 0.0 && p <= 1.0) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
-        return -pinf();
+        return -keel::kInf;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     return mu + sigma * keel::log(-keel::log1p(-p));
 }
 
 Moments ev_stat(f64 mu, f64 sigma) noexcept {
     if (!(sigma > 0.0) || is_nan(mu)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
-    return {mu - sigma * kEulerConst, sigma * sigma * kPiSqOver6};
+    return {mu - sigma * keel::kEulerGamma, sigma * sigma * stem::stats::detail::kPi2Over6};
 }
 
 // ============================================================================
@@ -208,7 +203,7 @@ Moments ev_stat(f64 mu, f64 sigma) noexcept {
 
 f64 rice_pdf(f64 x, f64 s, f64 sigma) noexcept {
     if (!(sigma > 0.0) || !(s >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0 || is_inf(x)) {
         return 0.0;
@@ -222,7 +217,7 @@ f64 rice_pdf(f64 x, f64 s, f64 sigma) noexcept {
 
 f64 rice_cdf(f64 x, f64 s, f64 sigma) noexcept {
     if (!(sigma > 0.0) || !(s >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0) {
         return 0.0;
@@ -235,13 +230,13 @@ f64 rice_cdf(f64 x, f64 s, f64 sigma) noexcept {
 
 f64 rice_inv(f64 p, f64 s, f64 sigma) noexcept {
     if (!(sigma > 0.0) || !(s >= 0.0) || !(p >= 0.0 && p <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
         return 0.0;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     const f64 a = s / sigma;
     f64 lo = 0.0;
@@ -269,10 +264,10 @@ f64 rice_inv(f64 p, f64 s, f64 sigma) noexcept {
 
 Moments rice_stat(f64 s, f64 sigma) noexcept {
     if (!(sigma > 0.0) || !(s >= 0.0)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     if (s == 0.0) {
-        return {sigma * keel::sqrt(kPi / 2.0), sigma * sigma * (2.0 - kPi / 2.0)};
+        return {sigma * keel::sqrt(keel::kPi / 2.0), sigma * sigma * (2.0 - keel::kPi / 2.0)};
     }
     const f64 ratio = s / sigma;
     const f64 sg2 = sigma * sigma;
@@ -288,7 +283,7 @@ Moments rice_stat(f64 s, f64 sigma) noexcept {
     const f64 i0e = besseli_scaled(0.0, half);
     const f64 i1e = besseli_scaled(1.0, half);
     const f64 lag = (1.0 - z) * i0e - z * i1e;
-    const f64 m = sigma * keel::sqrt(kPi / 2.0) * lag;
+    const f64 m = sigma * keel::sqrt(keel::kPi / 2.0) * lag;
     const f64 v = max(0.0, 2.0 * sg2 + s * s - m * m);
     return {m, v};
 }
@@ -299,7 +294,7 @@ Moments rice_stat(f64 s, f64 sigma) noexcept {
 
 f64 ncx2_pdf(f64 x, f64 k, f64 lambda) noexcept {
     if (!(k > 0.0) || !(lambda >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x < 0.0 || is_inf(x)) {
         return 0.0;
@@ -309,7 +304,7 @@ f64 ncx2_pdf(f64 x, f64 k, f64 lambda) noexcept {
     }
     if (x == 0.0) {
         if (k < 2.0) {
-            return pinf();
+            return keel::kInf;
         }
         if (k == 2.0) {
             return 0.5 * keel::exp(-0.5 * lambda);
@@ -328,7 +323,7 @@ f64 ncx2_pdf(f64 x, f64 k, f64 lambda) noexcept {
 
 f64 ncx2_cdf(f64 x, f64 k, f64 lambda) noexcept {
     if (!(k > 0.0) || !(lambda >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0) {
         return 0.0;
@@ -385,13 +380,13 @@ f64 ncx2_cdf(f64 x, f64 k, f64 lambda) noexcept {
 
 f64 ncx2_inv(f64 p, f64 k, f64 lambda) noexcept {
     if (!(k > 0.0) || !(lambda >= 0.0) || !(p >= 0.0 && p <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
         return 0.0;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     if (lambda == 0.0) {
         return chi2_inv(p, k);
@@ -422,7 +417,7 @@ f64 ncx2_inv(f64 p, f64 k, f64 lambda) noexcept {
 
 Moments ncx2_stat(f64 k, f64 lambda) noexcept {
     if (!(k > 0.0) || !(lambda >= 0.0)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     return {k + lambda, 2.0 * (k + 2.0 * lambda)};
 }
@@ -433,7 +428,7 @@ Moments ncx2_stat(f64 k, f64 lambda) noexcept {
 
 f64 naka_pdf(f64 x, f64 mu, f64 omega) noexcept {
     if (!(mu > 0.0) || !(omega > 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x < 0.0 || is_inf(x)) {
         return 0.0;
@@ -441,7 +436,7 @@ f64 naka_pdf(f64 x, f64 mu, f64 omega) noexcept {
     const f64 log_c = keel::log(2.0) + mu * keel::log(mu / omega) - stem::specfun::gammaln(mu);
     if (x == 0.0) {
         if (mu < 0.5) {
-            return pinf();
+            return keel::kInf;
         }
         return (mu == 0.5) ? keel::exp(log_c) : 0.0;
     }
@@ -450,7 +445,7 @@ f64 naka_pdf(f64 x, f64 mu, f64 omega) noexcept {
 
 f64 naka_cdf(f64 x, f64 mu, f64 omega) noexcept {
     if (!(mu > 0.0) || !(omega > 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0) {
         return 0.0;
@@ -463,13 +458,13 @@ f64 naka_cdf(f64 x, f64 mu, f64 omega) noexcept {
 
 f64 naka_inv(f64 p, f64 mu, f64 omega) noexcept {
     if (!(mu > 0.0) || !(omega > 0.0) || !(p >= 0.0 && p <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
         return 0.0;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     const f64 q = stem::specfun::gammaincinv(p, mu);
     return keel::sqrt((omega / mu) * q);
@@ -477,7 +472,7 @@ f64 naka_inv(f64 p, f64 mu, f64 omega) noexcept {
 
 Moments naka_stat(f64 mu, f64 omega) noexcept {
     if (!(mu > 0.0) || !(omega > 0.0)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     if (mu >= 1e6) {
         // Asymptotic expansion: (Gamma(mu+1/2)/Gamma(mu))^2 / mu = 1 - 1/(4*mu) + 1/(32*mu^2) + ...
@@ -500,7 +495,7 @@ Moments naka_stat(f64 mu, f64 omega) noexcept {
 
 f64 geo_pdf(f64 k, f64 p) noexcept {
     if (!(p > 0.0 && p <= 1.0) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 0.0 || !is_finite(k) || keel::floor(k) != k) {
         return 0.0;
@@ -513,7 +508,7 @@ f64 geo_pdf(f64 k, f64 p) noexcept {
 
 f64 geo_cdf(f64 k, f64 p) noexcept {
     if (!(p > 0.0 && p <= 1.0) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 0.0) {
         return 0.0;
@@ -526,13 +521,13 @@ f64 geo_cdf(f64 k, f64 p) noexcept {
 
 f64 geo_inv(f64 q, f64 p) noexcept {
     if (!(p > 0.0 && p <= 1.0) || !(q >= 0.0 && q <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (q == 0.0) {
         return 0.0;
     }
     if (q == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     if (p == 1.0) {
         return 0.0;
@@ -555,7 +550,7 @@ f64 geo_inv(f64 q, f64 p) noexcept {
 
 Moments geo_stat(f64 p) noexcept {
     if (!(p > 0.0 && p <= 1.0)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     const f64 q = 1.0 - p;
     return {q / p, q / (p * p)};
@@ -567,7 +562,7 @@ Moments geo_stat(f64 p) noexcept {
 
 f64 unid_pdf(f64 k, f64 n) noexcept {
     if (!(n >= 1.0) || !is_finite(n) || keel::floor(n) != n) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 1.0 || k > n || !is_finite(k) || keel::floor(k) != k) {
         return 0.0;
@@ -577,7 +572,7 @@ f64 unid_pdf(f64 k, f64 n) noexcept {
 
 f64 unid_cdf(f64 k, f64 n) noexcept {
     if (!(n >= 1.0) || !is_finite(n) || keel::floor(n) != n || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 1.0) {
         return 0.0;
@@ -590,7 +585,7 @@ f64 unid_cdf(f64 k, f64 n) noexcept {
 
 f64 unid_inv(f64 p, f64 n) noexcept {
     if (!(n >= 1.0) || !is_finite(n) || keel::floor(n) != n || is_nan(p) || p <= 0.0 || p > 1.0) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 r = keel::ceil(p * n);
     if (r < 1.0) {
@@ -601,7 +596,7 @@ f64 unid_inv(f64 p, f64 n) noexcept {
 
 Moments unid_stat(f64 n) noexcept {
     if (!(n >= 1.0) || !is_finite(n) || keel::floor(n) != n) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     return {0.5 * (n + 1.0), (n * n - 1.0) / 12.0};
 }
@@ -612,7 +607,7 @@ Moments unid_stat(f64 n) noexcept {
 
 f64 nbin_pdf(f64 k, f64 r, f64 p) noexcept {
     if (!(r > 0.0 && p > 0.0 && p <= 1.0) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 0.0 || !is_finite(k) || keel::floor(k) != k) {
         return 0.0;
@@ -626,7 +621,7 @@ f64 nbin_pdf(f64 k, f64 r, f64 p) noexcept {
 
 f64 nbin_cdf(f64 k, f64 r, f64 p) noexcept {
     if (!(r > 0.0 && p > 0.0 && p <= 1.0) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 0.0) {
         return 0.0;
@@ -639,13 +634,13 @@ f64 nbin_cdf(f64 k, f64 r, f64 p) noexcept {
 
 f64 nbin_inv(f64 q, f64 r, f64 p) noexcept {
     if (!(r > 0.0 && is_finite(r) && p > 0.0 && p <= 1.0) || !(q >= 0.0 && q <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (q == 0.0) {
         return 0.0;
     }
     if (q == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     if (p == 1.0) {
         return 0.0;
@@ -705,7 +700,7 @@ f64 nbin_inv(f64 q, f64 r, f64 p) noexcept {
 
 Moments nbin_stat(f64 r, f64 p) noexcept {
     if (!(r > 0.0 && p > 0.0 && p <= 1.0)) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     const f64 m = r * (1.0 - p) / p;
     return {m, m / p};
@@ -717,7 +712,7 @@ Moments nbin_stat(f64 r, f64 p) noexcept {
 
 f64 hyge_pdf(f64 k, f64 m, f64 big_k, f64 n) noexcept {
     if (!hyge_params_ok(m, big_k, n) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 k_min = max(0.0, n - (m - big_k));
     const f64 k_max = min(n, big_k);
@@ -729,7 +724,7 @@ f64 hyge_pdf(f64 k, f64 m, f64 big_k, f64 n) noexcept {
 
 f64 hyge_cdf(f64 k, f64 m, f64 big_k, f64 n) noexcept {
     if (!hyge_params_ok(m, big_k, n) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k < 0.0) {
         return 0.0;
@@ -777,7 +772,7 @@ f64 hyge_cdf(f64 k, f64 m, f64 big_k, f64 n) noexcept {
 
 f64 hyge_inv(f64 q, f64 m, f64 big_k, f64 n) noexcept {
     if (!hyge_params_ok(m, big_k, n) || !(q >= 0.0 && q <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 k_min = max(0.0, n - (m - big_k));
     const f64 k_max = min(n, big_k);
@@ -810,11 +805,11 @@ f64 hyge_inv(f64 q, f64 m, f64 big_k, f64 n) noexcept {
 
 Moments hyge_stat(f64 m, f64 big_k, f64 n) noexcept {
     if (!hyge_params_ok(m, big_k, n) || m < 1.0) {
-        return {qnan(), qnan()};
+        return {keel::kNaN, keel::kNaN};
     }
     const f64 mean_v = n * big_k / m;
     if (m < 2.0) {
-        return {mean_v, qnan()};
+        return {mean_v, keel::kNaN};
     }
     const f64 var_v = n * big_k * (m - big_k) * (m - n) / (m * m * (m - 1.0));
     return {mean_v, var_v};
@@ -826,18 +821,18 @@ Moments hyge_stat(f64 m, f64 big_k, f64 n) noexcept {
 
 f64 nct_pdf(f64 x, f64 nu, f64 delta) noexcept {
     if (!(nu > 0.0) || is_nan(x) || is_nan(delta)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (delta == 0.0) {
         return t_pdf(x, nu);
     }
     if (x == 0.0) {
-        const f64 log_v = keel::lgamma(0.5 * (nu + 1.0)) - 0.5 * keel::log(nu * kPi) -
+        const f64 log_v = keel::lgamma(0.5 * (nu + 1.0)) - 0.5 * keel::log(nu * keel::kPi) -
                           keel::lgamma(0.5 * nu) - 0.5 * delta * delta;
         return keel::exp(log_v);
     }
     const f64 npx2 = nu + x * x;
-    const f64 log_pref = 0.5 * nu * keel::log(nu) - 0.5 * delta * delta - 0.5 * keel::log(kPi) -
+    const f64 log_pref = 0.5 * nu * keel::log(nu) - 0.5 * delta * delta - 0.5 * keel::log(keel::kPi) -
                          keel::lgamma(0.5 * nu) - 0.5 * (nu + 1.0) * keel::log(npx2);
     const f64 xd = x * delta;
     const i32 sign_factor = (xd >= 0.0) ? 1 : -1;
@@ -869,7 +864,7 @@ f64 nct_pdf(f64 x, f64 nu, f64 delta) noexcept {
 
 f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept {
     if (!(nu > 0.0) || is_nan(x) || is_nan(delta)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (delta == 0.0) {
         return t_cdf(x, nu);
@@ -886,7 +881,7 @@ f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept {
     const f64 z = 0.5 * delta * delta;
     const f64 e_neg_z = keel::exp(-z);
     f64 alpha = e_neg_z;
-    f64 beta = (2.0 / keel::sqrt(kPi)) * e_neg_z;
+    f64 beta = (2.0 / keel::sqrt(keel::kPi)) * e_neg_z;
 
     f64 sum1 = 0.0;
     f64 sum2 = 0.0;
@@ -912,13 +907,13 @@ f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept {
 
 f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept {
     if (!(nu > 0.0) || is_nan(p) || is_nan(delta) || p < 0.0 || p > 1.0) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
-        return -pinf();
+        return -keel::kInf;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     if (delta == 0.0) {
         return t_inv(p, nu);
@@ -970,7 +965,7 @@ f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept {
 
 f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0) {
         return 0.0;
@@ -1007,7 +1002,7 @@ f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
 
 f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (x <= 0.0) {
         return 0.0;
@@ -1036,13 +1031,13 @@ f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
 
 f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(p) || p < 0.0 || p > 1.0) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 0.0) {
         return 0.0;
     }
     if (p == 1.0) {
-        return pinf();
+        return keel::kInf;
     }
     if (delta == 0.0) {
         return f_inv(p, nu1, nu2);

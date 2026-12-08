@@ -8,14 +8,6 @@ using namespace keel;
 
 namespace stem::stats {
 
-namespace {
-
-[[nodiscard]] inline f64 qnan() noexcept {
-    return Limits<f64>::quiet_nan();
-}
-
-} // namespace
-
 Error anova1_from_arrays(ArrayRef<f64> y, ArrayRef<f64> g, Anova1Result& out_res,
                           Array<f64>* out_gnames, Array<f64>* out_counts,
                           Array<f64>* out_means, f64* out_s_pooled,
@@ -82,7 +74,7 @@ Error anova1_from_arrays(ArrayRef<f64> y, ArrayRef<f64> g, Anova1Result& out_res
     if (out_s_pooled) {
         const usize K = gnames.size();
         const usize total = items.size();
-        *out_s_pooled = (total > K) ? sqrt(sse / as<f64>(total - K)) : qnan();
+        *out_s_pooled = (total > K) ? sqrt(sse / as<f64>(total - K)) : keel::kNaN;
     }
     if (out_gnames) {
         out_gnames->assign(gnames.as_ref());
@@ -127,12 +119,12 @@ Error anova2_replicated_compute(MatRef<f64> y, usize reps, Anova2RepResult& out_
     }
 
     out_res = Anova2RepResult{};
-    out_res.p_cols = qnan();
-    out_res.p_rows = qnan();
-    out_res.p_inter = qnan();
-    out_res.f_cols = qnan();
-    out_res.f_rows = qnan();
-    out_res.f_inter = qnan();
+    out_res.p_cols = keel::kNaN;
+    out_res.p_rows = keel::kNaN;
+    out_res.p_inter = keel::kNaN;
+    out_res.f_cols = keel::kNaN;
+    out_res.f_rows = keel::kNaN;
+    out_res.f_inter = keel::kNaN;
 
     if (reps == usize{1}) {
         auto r2 = anova2(y, alloc);
@@ -183,7 +175,7 @@ Error anova2_replicated_compute(MatRef<f64> y, usize reps, Anova2RepResult& out_
         out_res.df_rows = as<f64>(r - 1);
         out_res.df_inter = as<f64>((r - 1) * (c - 1));
         out_res.df_err = as<f64>(r * c * (reps - 1));
-        const f64 ms_e = (out_res.df_err > 0.0) ? (out_res.ss_err / out_res.df_err) : qnan();
+        const f64 ms_e = (out_res.df_err > 0.0) ? (out_res.ss_err / out_res.df_err) : keel::kNaN;
         if (ms_e > 0.0) {
             out_res.f_cols = (out_res.ss_cols / out_res.df_cols) / ms_e;
             out_res.f_rows = (out_res.ss_rows / out_res.df_rows) / ms_e;
@@ -385,7 +377,7 @@ f64 digamma_f64(f64 z) noexcept {
 
 void fill_fd_avar2(f64* p, f64 p0, f64 p1, f64 nL,
                    FunctionRef<f64(f64, f64)> eval_nL) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     if (!is_finite(nL)) {
         p[0] = nanv; p[1] = nanv; p[2] = nanv; p[3] = nanv;
         return;
@@ -417,7 +409,7 @@ void fill_fd_avar2(f64* p, f64 p0, f64 p1, f64 nL,
 
 void fill_fd_avar3(f64* p, f64 p0, f64 p1, f64 p2, f64 nL,
                    FunctionRef<f64(f64, f64, f64)> eval_nL) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     auto setNaN = [&]() {
         for (usize i = 0; i < 9; ++i) {
             p[i] = nanv;
@@ -469,7 +461,7 @@ void fill_fd_avar3(f64* p, f64 p0, f64 p1, f64 p2, f64 nL,
 void normlike_fisher_avar(f64 mu, f64 sigma, ArrayRef<f64> x,
                           ArrayRef<f64> cens, ArrayRef<f64> freq,
                           f64* out_avar_2x2) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     const usize N = x.size();
     if (N == 0 || !(sigma > 0.0)) {
         out_avar_2x2[0] = nanv; out_avar_2x2[1] = nanv;
@@ -618,7 +610,7 @@ Error grpstats_matrix(MatRef<f64> x, ArrayRef<f64> g, ArrayRef<i32> agg_codes,
     out_mats.clear();
     out_mats.reserve(agg_codes.size());
     for (usize f = 0; f < agg_codes.size(); ++f) {
-        out_mats.push_back(Array<f64>(K * Ncols, qnan(), alloc));
+        out_mats.push_back(Array<f64>(K * Ncols, keel::kNaN, alloc));
     }
 
     Array<f64> bucket_vals(alloc);
@@ -637,7 +629,7 @@ Error grpstats_matrix(MatRef<f64> x, ArrayRef<f64> g, ArrayRef<i32> agg_codes,
             const usize cnt = bucket_vals.size();
             for (usize f = 0; f < agg_codes.size(); ++f) {
                 const i32 code = agg_codes[f];
-                f64 res = qnan();
+                f64 res = keel::kNaN;
                 if (code == 3) {
                     res = as<f64>(cnt);
                 } else if (code == 2) {
@@ -875,7 +867,7 @@ Error fillmissing_knn_run(
         }
     }
 
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     Array<f64> dists(M, nanv, alloc);
     Array<usize> ord(alloc);
     ord.reserve(M);
@@ -1005,7 +997,7 @@ Error fillmissing_series_run(
     Array<f64> orig_re(run_len, 0.0, alloc), orig_im(run_len, 0.0, alloc);
     Array<u8> ma(run_len, u8{0}, alloc), ma_before(run_len, u8{0}, alloc);
     Array<u8> orig_miss(run_len, u8{0}, alloc);
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
 
     auto fill_interp = [&](Array<f64>& work) {
         if (method_code == 6 || method_code == 7 || method_code == 8) {

@@ -17,7 +17,6 @@ namespace stem::stats {
 
 namespace {
 
-constexpr f64 kPi = 3.14159265358979323846;
 constexpr f64 kLog2Pi = 1.8378770664093454835606594728112352;
 
 inline bool mul_overflows(usize a, usize b) noexcept {
@@ -235,7 +234,7 @@ Error mvtpdf_full(MatRef<f64> x, MatRef<f64> corr, ArrayRef<f64> df_per_row, Mut
             continue;
         }
         const f64 logpdf = stem::specfun::gammaln(0.5 * (nu + dd)) - stem::specfun::gammaln(0.5 * nu) -
-                           0.5 * dd * keel::log(nu * kPi) - log_half_det -
+                           0.5 * dd * keel::log(nu * keel::kPi) - log_half_det -
                            0.5 * (nu + dd) * keel::log1p(quad[r] / nu);
         out[r] = keel::exp(logpdf);
     }

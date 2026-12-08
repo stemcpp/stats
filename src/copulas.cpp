@@ -14,10 +14,6 @@ namespace stem::stats {
 
 namespace {
 
-constexpr f64 kPi = 3.14159265358979323846;
-
-inline f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-
 inline bool mul_overflows(usize a, usize b) noexcept {
     return a != 0u && b > Limits<usize>::kMax / a;
 }
@@ -81,7 +77,7 @@ inline f64 std_phi(f64 x) noexcept {
 
 f64 bivnorm_cdf(f64 a, f64 b, f64 rho) noexcept {
     if (is_nan(a) || is_nan(b) || !(rho >= -1.0 && rho <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(a)) {
         return (a < 0.0) ? 0.0 : std_phi(b);
@@ -129,18 +125,18 @@ f64 bivnorm_cdf(f64 a, f64 b, f64 rho) noexcept {
         return sum;
     };
 
-    const f64 inv_2pi = 1.0 / (2.0 * kPi);
+    const f64 inv_2pi = 1.0 / (2.0 * keel::kPi);
     if (keel::abs(rho) <= 0.925) {
         const f64 val = std_phi(a) * std_phi(b) + inv_2pi * integrate_gl(0.0, theta_rho, 4);
         return clamp(val, 0.0, 1.0);
     }
     if (rho > 0.0) {
         const f64 base = std_phi(min(a, b));
-        const f64 tail = inv_2pi * integrate_gl(theta_rho, 0.5 * kPi, 8);
+        const f64 tail = inv_2pi * integrate_gl(theta_rho, 0.5 * keel::kPi, 8);
         return clamp(base - tail, 0.0, 1.0);
     }
     const f64 base = max(0.0, std_phi(a) - std_phi(-b));
-    const f64 tail = inv_2pi * integrate_gl(-0.5 * kPi, theta_rho, 8);
+    const f64 tail = inv_2pi * integrate_gl(-0.5 * keel::kPi, theta_rho, 8);
     return clamp(base + tail, 0.0, 1.0);
 }
 
@@ -185,7 +181,7 @@ Error copula_pdf_gaussian(MatRef<f64> u, MatRef<f64> r, MutArrayRef<f64> out, Al
             }
         }
         if (has_nan) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (outside) {
@@ -223,7 +219,7 @@ Error copula_cdf_gaussian_2d(MatRef<f64> u, f64 rho, MutArrayRef<f64> out) noexc
         const f64 u1 = u(i, 0);
         const f64 u2 = u(i, 1);
         if (is_nan(u1) || is_nan(u2)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u1 <= 0.0 || u2 <= 0.0) {
@@ -275,9 +271,9 @@ Error copula_pdf_t(MatRef<f64> u, MatRef<f64> r, f64 nu, MutArrayRef<f64> out, A
 
     const f64 dd = as<f64>(d);
     const f64 log_norm_mv = stem::specfun::gammaln(0.5 * (nu + dd)) - stem::specfun::gammaln(0.5 * nu) -
-                            0.5 * dd * keel::log(nu * kPi) - log_half_det;
+                            0.5 * dd * keel::log(nu * keel::kPi) - log_half_det;
     const f64 log_norm_uni =
-        stem::specfun::gammaln(0.5 * (nu + 1.0)) - stem::specfun::gammaln(0.5 * nu) - 0.5 * keel::log(nu * kPi);
+        stem::specfun::gammaln(0.5 * (nu + 1.0)) - stem::specfun::gammaln(0.5 * nu) - 0.5 * keel::log(nu * keel::kPi);
 
     Array<f64> z(d, 0.0, scratch.allocator());
     Array<f64> y(d, 0.0, scratch.allocator());
@@ -295,7 +291,7 @@ Error copula_pdf_t(MatRef<f64> u, MatRef<f64> r, f64 nu, MutArrayRef<f64> out, A
             }
         }
         if (has_nan) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (outside) {
@@ -336,7 +332,7 @@ Error copula_pdf_clayton(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noe
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u <= 0.0 || v <= 0.0 || u > 1.0 || v > 1.0) {
@@ -376,7 +372,7 @@ Error copula_cdf_clayton(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noe
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u <= 0.0 || v <= 0.0) {
@@ -420,7 +416,7 @@ Error copula_pdf_frank(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noexc
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0) {
@@ -456,7 +452,7 @@ Error copula_cdf_frank(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noexc
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u <= 0.0 || v <= 0.0) {
@@ -496,7 +492,7 @@ Error copula_pdf_gumbel(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noex
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0) {
@@ -542,7 +538,7 @@ Error copula_cdf_gumbel(MatRef<f64> u_mat, f64 alpha, MutArrayRef<f64> out) noex
         const f64 u = u_mat(i, 0);
         const f64 v = u_mat(i, 1);
         if (is_nan(u) || is_nan(v)) {
-            out[i] = qnan();
+            out[i] = keel::kNaN;
             continue;
         }
         if (u <= 0.0 || v <= 0.0) {

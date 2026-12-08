@@ -24,9 +24,6 @@ namespace stem::stats {
 
 namespace {
 
-[[nodiscard]] constexpr f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-[[nodiscard]] constexpr f64 pinf() noexcept { return Limits<f64>::infinity(); }
-
 [[nodiscard]] inline bool mul_overflows(usize a, usize b) noexcept {
     return a != 0u && b > Limits<usize>::kMax / a;
 }
@@ -45,7 +42,7 @@ namespace {
     const Error err = linalg::inv(MatRef<f64>(m.as_ref(), p, p),
                                   MutMatRef<f64>(MutArrayRef<f64>(out_inv, p * p), p, p), sa);
     if (err.is_err()) {
-        for (usize i = 0u; i < p * p; ++i) out_inv[i] = qnan();
+        for (usize i = 0u; i < p * p; ++i) out_inv[i] = keel::kNaN;
         return false;
     }
     return true;
@@ -142,9 +139,9 @@ void numerical_jacobian(FunctionRef<void(ArrayRef<f64>, MutArrayRef<f64>)> eval_
 }
 
 [[nodiscard]] f64 quantile_from_sorted_slice(const f64* sorted, usize n, f64 p, i32 method) noexcept {
-    if (n == 0u) return qnan();
+    if (n == 0u) return keel::kNaN;
     if (n == 1u) return sorted[0];
-    if (!is_finite(p)) return qnan();
+    if (!is_finite(p)) return keel::kNaN;
 
     f64 q = 0.0;
     switch (method) {
@@ -159,7 +156,7 @@ void numerical_jacobian(FunctionRef<void(ArrayRef<f64>, MutArrayRef<f64>)> eval_
         q = p * as<f64>(n + 1u);
         break;
     default:
-        return qnan();
+        return keel::kNaN;
     }
     if (q <= 1.0) return sorted[0];
     if (q >= as<f64>(n)) return sorted[n - 1u];
@@ -179,7 +176,7 @@ void numerical_jacobian(FunctionRef<void(ArrayRef<f64>, MutArrayRef<f64>)> eval_
     case CorrTail::Both:
         return min(1.0, 2.0 * min(lower, upper));
     }
-    return qnan();
+    return keel::kNaN;
 }
 
 void pearson_matrix_full(MatRef<f64> x, MatRef<f64> y, ArrayRef<f64> wts, bool corr_xx,
@@ -264,7 +261,7 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
     for (usize c = 0u; c < p1; ++c) {
         const auto tr = tiedrank(ArrayRef<f64>(&x(0u, c), n),
                                  MutArrayRef<f64>(xr_buf.data() + c * n, n), sa);
-        xadj[c] = tr.value_or(qnan());
+        xadj[c] = tr.value_or(keel::kNaN);
     }
 
     Array<f64> yr_buf(sa);
@@ -277,7 +274,7 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
         for (usize c = 0u; c < p2; ++c) {
             const auto tr = tiedrank(ArrayRef<f64>(&y(0u, c), n),
                                      MutArrayRef<f64>(yr_buf.data() + c * n, n), sa);
-            yadj[c] = tr.value_or(qnan());
+            yadj[c] = tr.value_or(keel::kNaN);
         }
         yr_ptr = yr_buf.data();
         yadj_ptr = yadj.data();
@@ -299,10 +296,10 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
             for (usize i = 0u; i < p1; ++i) {
                 const f64 rij = out_r(i, j);
                 if (corr_xx && i == j) {
-                    out_p(i, j) = is_nan(rij) ? qnan() : 1.0;
+                    out_p(i, j) = is_nan(rij) ? keel::kNaN : 1.0;
                     continue;
                 }
-                out_p(i, j) = corr_spearman_no_ties_pval(tail, rij, n, sa).value_or(qnan());
+                out_p(i, j) = corr_spearman_no_ties_pval(tail, rij, n, sa).value_or(keel::kNaN);
             }
         }
         return;
@@ -326,23 +323,23 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
             const bool constant_col = (xadj[i] == n3c2) || (yadj_ptr[j] == n3c2);
             const f64 std_d = constant_col ? 0.0 : keel::sqrt(vx * vy / (nd - 1.0));
             if (std_d == 0.0) {
-                out_r(i, j) = qnan();
-                out_p(i, j) = qnan();
+                out_r(i, j) = keel::kNaN;
+                out_p(i, j) = keel::kNaN;
                 continue;
             }
             const f64 rho = (mean_d - d_sum) / (keel::sqrt(nd - 1.0) * std_d);
             out_r(i, j) = rho;
             if (corr_xx && i == j) {
-                out_p(i, j) = qnan();
+                out_p(i, j) = keel::kNaN;
                 continue;
             }
             if (n < 10u) {
                 const auto lu = corr_spearman_exact_midrank_lu(
                     ArrayRef<f64>(xr_buf.data() + i * n, n),
                     ArrayRef<f64>(yr_ptr + j * n, n), d_sum, sa);
-                out_p(i, j) = lu.is_ok() ? rank_tail_from_lu(tail, lu->lower, lu->upper) : qnan();
+                out_p(i, j) = lu.is_ok() ? rank_tail_from_lu(tail, lu->lower, lu->upper) : keel::kNaN;
             } else {
-                f64 t = keel::copysign(pinf(), rho);
+                f64 t = keel::copysign(keel::kInf, rho);
                 if (keel::abs(rho) < 1.0) {
                     t = rho * keel::sqrt((nd - 2.0) / (1.0 - rho * rho));
                 }
@@ -379,7 +376,7 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
         for (usize i = 0u; i < p1; ++i) {
             const f64 rii = out_r(i, i);
             out_r(i, i) = is_nan(rii) ? rii : (rii < 0.0 ? -1.0 : 1.0);
-            out_p(i, i) = is_nan(out_r(i, i)) ? qnan() : 1.0;
+            out_p(i, i) = is_nan(out_r(i, i)) ? keel::kNaN : 1.0;
         }
     }
 }
@@ -1278,8 +1275,8 @@ Error mle_nelder_mead(ArrayRef<f64> p0, ArrayRef<f64> lb, ArrayRef<f64> ub,
     for (usize k = 0u; k < k_dim; ++k) {
         const f64 var_k = inv_ok ? h_inv[k + k * k_dim]
                                  : (h_mat[k + k * k_dim] > 0.0 ? (1.0 / h_mat[k + k * k_dim])
-                                                              : qnan());
-        const f64 se = (var_k > 0.0) ? keel::sqrt(var_k) : qnan();
+                                                              : keel::kNaN);
+        const f64 se = (var_k > 0.0) ? keel::sqrt(var_k) : keel::kNaN;
         out_pci(0u, k) = phat[k] - z_crit * se;
         out_pci(1u, k) = phat[k] + z_crit * se;
     }
@@ -1291,7 +1288,7 @@ Error mle_nelder_mead(ArrayRef<f64> p0, ArrayRef<f64> lb, ArrayRef<f64> ub,
 // ============================================================================
 
 f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag, bool omit_nan) noexcept {
-    if (norm_flag != 0 && norm_flag != 1) return qnan();
+    if (norm_flag != 0 && norm_flag != 1) return keel::kNaN;
     c64 mean_v(0.0, 0.0);
     usize k = 0u;
     for (usize i = 0u; i < slice.size(); ++i) {
@@ -1299,8 +1296,8 @@ f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag, bool omit_nan) noexc
         mean_v += slice[i];
         ++k;
     }
-    if (k == 0u) return qnan();
-    if (k == 1u) return (norm_flag == 0) ? qnan() : 0.0;
+    if (k == 0u) return keel::kNaN;
+    if (k == 1u) return (norm_flag == 0) ? keel::kNaN : 0.0;
     mean_v /= as<f64>(k);
     f64 acc = 0.0;
     for (usize i = 0u; i < slice.size(); ++i) {
@@ -1314,9 +1311,9 @@ f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag, bool omit_nan) noexc
 
 c64 complex_median_1d(ArrayRef<c64> slice, Allocator* alloc) noexcept {
     const usize n = slice.size();
-    if (n == 0u) return c64(qnan(), qnan());
+    if (n == 0u) return c64(keel::kNaN, keel::kNaN);
     for (usize i = 0u; i < n; ++i) {
-        if (is_complex_nan(slice[i])) return c64(qnan(), qnan());
+        if (is_complex_nan(slice[i])) return c64(keel::kNaN, keel::kNaN);
     }
     ArenaTemp scratch = get_scratch(alloc);
     Array<c64> s(slice, scratch.allocator());
@@ -1361,7 +1358,7 @@ Error mode_1d(ArrayRef<f64> slice, f64& out_val, f64& out_freq, Allocator* alloc
     }
     const usize k = buf.size();
     if (k == 0u) {
-        out_val = qnan();
+        out_val = keel::kNaN;
         out_freq = 0.0;
         return Error::ok();
     }
@@ -1493,8 +1490,8 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
     if (nn < 2u) {
         for (usize j = 0u; j < p2; ++j) {
             for (usize i = 0u; i < p1; ++i) {
-                out_r(i, j) = qnan();
-                if (want_p) out_p(i, j) = qnan();
+                out_r(i, j) = keel::kNaN;
+                if (want_p) out_p(i, j) = keel::kNaN;
             }
         }
         return Error::ok();
@@ -1527,7 +1524,7 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                         ++m;
                     }
                     nij[i + j * p1] = m;
-                    f64 rij = qnan();
+                    f64 rij = keel::kNaN;
                     if (m >= 1u && sw > 0.0) {
                         const f64 ma = sai / sw;
                         const f64 mb = sbj / sw;
@@ -1559,7 +1556,7 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                         if (!is_nan(xe(k, i))) ++m;
                     }
                     nij[i + i * p1] = m;
-                    out_r(i, i) = (m >= 1u) ? 1.0 : qnan();
+                    out_r(i, i) = (m >= 1u) ? 1.0 : keel::kNaN;
                 }
             }
             if (same_xy) {
@@ -1592,7 +1589,7 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                     }
                     nij[i + j * p1] = m;
                     if (m < 2u) {
-                        out_r(i, j) = qnan();
+                        out_r(i, j) = keel::kNaN;
                         continue;
                     }
                     const f64 tau = kendall_tau_b(ArrayRef<f64>(xa.data(), m),
@@ -1637,8 +1634,8 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                         }
                     }
                     if (m < 2u) {
-                        out_r(i, j) = qnan();
-                        if (want_p) out_p(i, j) = qnan();
+                        out_r(i, j) = keel::kNaN;
+                        if (want_p) out_p(i, j) = keel::kNaN;
                         continue;
                     }
                     if (weighted) {
@@ -1655,7 +1652,7 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                                                m, 1u);
                         pearson_matrix_full(rx_m, ry_m, wa_ref, same_col, r1_mat, sa);
                         out_r(i, j) = r1_buf[0];
-                        if (want_p) out_p(i, j) = qnan();
+                        if (want_p) out_p(i, j) = keel::kNaN;
                     } else {
                         const MatRef<f64> xa_m(ArrayRef<f64>(xa.data(), m), m, 1u);
                         const MatRef<f64> yb_m(ArrayRef<f64>(yb.data(), m), m, 1u);
@@ -1716,14 +1713,14 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
     if (want_p && !p_done) {
         if (weighted) {
             for (usize j = 0u; j < p2; ++j) {
-                for (usize i = 0u; i < p1; ++i) out_p(i, j) = qnan();
+                for (usize i = 0u; i < p1; ++i) out_p(i, j) = keel::kNaN;
             }
         } else {
             for (usize j = 0u; j < p2; ++j) {
                 for (usize i = 0u; i < p1; ++i) {
                     const f64 rij = out_r(i, j);
                     if (same_xy && i == j) {
-                        out_p(i, j) = is_nan(rij) ? qnan() : 1.0;
+                        out_p(i, j) = is_nan(rij) ? keel::kNaN : 1.0;
                         continue;
                     }
                     const usize n_eff = has_nij ? nij[i + j * p1] : nn;
@@ -1732,7 +1729,7 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                     } else if (kind == 1 && n_eff <= 100u) {
                         const auto lu = corr_kendall_exact_lu(rij, n_eff, sa);
                         out_p(i, j) =
-                            lu.is_ok() ? rank_tail_from_lu(tail_enum, lu->lower, lu->upper) : qnan();
+                            lu.is_ok() ? rank_tail_from_lu(tail_enum, lu->lower, lu->upper) : keel::kNaN;
                     } else {
                         out_p(i, j) = corr_kendall_normal_pval(tail_enum, rij, n_eff);
                     }
@@ -1854,7 +1851,7 @@ Error parcorr_1d(ArrayRef<f64> y, usize k_lags, MutArrayRef<f64> out_pacf, Alloc
 // ============================================================================
 
 f64 moments_skewness_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
-    if (norm_flag != 0 && norm_flag != 1) return qnan();
+    if (norm_flag != 0 && norm_flag != 1) return keel::kNaN;
     ArenaTemp scratch = get_scratch(alloc);
     Array<f64> clean(scratch.allocator());
     clean.reserve(slice.size());
@@ -1862,7 +1859,7 @@ f64 moments_skewness_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
         if (!is_nan(slice[i])) clean.push_back(slice[i]);
     }
     const usize k = clean.size();
-    if (k < 2u) return qnan();
+    if (k < 2u) return keel::kNaN;
     const f64 mean_v = slice_mean(clean.data(), k);
     f64 m2 = 0.0;
     f64 m3 = 0.0;
@@ -1875,17 +1872,17 @@ f64 moments_skewness_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
     const f64 kd = as<f64>(k);
     m2 /= kd;
     m3 /= kd;
-    if (m2 <= 0.0) return qnan();
+    if (m2 <= 0.0) return keel::kNaN;
     f64 y = m3 / keel::pow(m2, 1.5);
     if (norm_flag == 0) {
-        if (k < 3u) return qnan();
+        if (k < 3u) return keel::kNaN;
         y *= keel::sqrt(kd * (kd - 1.0)) / (kd - 2.0);
     }
     return y;
 }
 
 f64 moments_kurtosis_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
-    if (norm_flag != 0 && norm_flag != 1) return qnan();
+    if (norm_flag != 0 && norm_flag != 1) return keel::kNaN;
     ArenaTemp scratch = get_scratch(alloc);
     Array<f64> clean(scratch.allocator());
     clean.reserve(slice.size());
@@ -1893,7 +1890,7 @@ f64 moments_kurtosis_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
         if (!is_nan(slice[i])) clean.push_back(slice[i]);
     }
     const usize k = clean.size();
-    if (k < 2u) return qnan();
+    if (k < 2u) return keel::kNaN;
     const f64 mean_v = slice_mean(clean.data(), k);
     f64 m2 = 0.0;
     f64 m4 = 0.0;
@@ -1906,10 +1903,10 @@ f64 moments_kurtosis_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
     const f64 kd = as<f64>(k);
     m2 /= kd;
     m4 /= kd;
-    if (m2 <= 0.0) return qnan();
+    if (m2 <= 0.0) return keel::kNaN;
     f64 y = m4 / (m2 * m2);
     if (norm_flag == 0) {
-        if (k < 4u) return qnan();
+        if (k < 4u) return keel::kNaN;
         y = ((kd - 1.0) / ((kd - 2.0) * (kd - 3.0))) * ((kd + 1.0) * y - 3.0 * (kd - 1.0)) + 3.0;
     }
     return y;
@@ -2043,7 +2040,7 @@ Error normalize_1d(ArrayRef<f64> src, i32 method, f64 param1, f64 param2, MutArr
 Error rmse_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan,
               f64& out_err) noexcept {
     if (f.empty() && a.empty()) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     if (f.empty() || a.empty()) return Error{ErrorCode::InvalidArgument};
@@ -2074,7 +2071,7 @@ Error rmse_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan,
         ++cnt;
     }
     if (cnt == 0u || sw == 0.0) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     out_err = keel::sqrt(sx / sw);
@@ -2084,7 +2081,7 @@ Error rmse_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan,
 Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan, bool omit_zero,
               f64& out_err) noexcept {
     if (f.empty() && a.empty()) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     if (f.empty() || a.empty()) return Error{ErrorCode::InvalidArgument};
@@ -2111,7 +2108,7 @@ Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan, 
         const f64 ai = a[a.size() == 1u ? 0u : i];
         f64 x = keel::abs(ai - fi) / keel::abs(ai);
         if (omit_zero && !is_finite(x) && is_finite(ai - fi)) {
-            x = qnan();
+            x = keel::kNaN;
             any_made_nan = true;
         }
         if (is_nan(x)) any_nan = true;
@@ -2124,16 +2121,16 @@ Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan, 
     }
 
     if (!omit && any_nan) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     if (cnt == 0u || sw == 0.0) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     const f64 r = sx / sw;
     if (omit && any_made_nan && is_nan(r)) {
-        out_err = qnan();
+        out_err = keel::kNaN;
         return Error::ok();
     }
     out_err = r * 100.0;
@@ -2170,7 +2167,7 @@ Error nan_cov_matrix(MatRef<f64> x, i32 norm_flag, MutMatRef<f64> out_cov, Alloc
     const usize m = keep.size();
     if (m == 0u) {
         for (usize j = 0u; j < p; ++j) {
-            for (usize i = 0u; i < p; ++i) out_cov(i, j) = qnan();
+            for (usize i = 0u; i < p; ++i) out_cov(i, j) = keel::kNaN;
         }
         return Error::ok();
     }
@@ -2360,7 +2357,7 @@ Error kmeans_pp_init(MatRef<f64> x_row_major, i32 k, RngStreams rng,
     keel::copy_n(x_ptr + i0 * d, d, c_ptr);
 
     ArenaTemp scratch = get_scratch(alloc);
-    Array<f64> dist(n, pinf(), scratch.allocator());
+    Array<f64> dist(n, keel::kInf, scratch.allocator());
 
     for (usize c = 1u; c < ku; ++c) {
         const f64* const cprev = c_ptr + (c - 1u) * d;

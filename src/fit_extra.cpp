@@ -17,9 +17,6 @@ namespace {
 constexpr f64 kLog2Pi = 1.8378770664093454835606594728112352;
 constexpr f64 kSqrt2OverPi = 0.7978845608028653558798921198687637;
 
-inline f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-inline f64 pinf() noexcept { return Limits<f64>::infinity(); }
-
 // Inverse Mills ratio lambda(a) = phi(a) / Phi(-a) for right-censored normal MLE.
 // Uses erfcx(a / sqrt(2)) for a >= 0 so extreme right tails never underflow to 0/0.
 inline f64 inv_mills(f64 a) noexcept {
@@ -46,7 +43,7 @@ inline f64 z_norm_crit(f64 alpha) noexcept {
 }
 
 f64 explike_impl(f64 mu, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     const usize n = x.size();
     if (n == 0) {
         return 0.0;
@@ -92,7 +89,7 @@ f64 explike_impl(f64 mu, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq)
 
 Result<Fit2Result> normfit(ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq,
                            f64 alpha) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     Fit2Result out{nanv, nanv, nanv, nanv, nanv, nanv};
     const usize n = x.size();
     if (n == 0 || !(alpha > 0.0 && alpha < 1.0)) {
@@ -386,12 +383,12 @@ f64 normlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64
         return 0.0;
     }
     if (!(sigma > 0.0) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     const bool use_c = !cens.empty();
     const bool use_f = !freq.empty();
     if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 inv_s = 1.0 / sigma;
     const f64 inv_2s2 = 0.5 * inv_s * inv_s;
@@ -405,7 +402,7 @@ f64 normlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64
         }
         const f64 xi = x[i];
         if (is_nan(xi)) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 d = xi - mu;
         const bool is_cens = use_c && (cens[i] != 0u);
@@ -473,7 +470,7 @@ Result<ExplikeResult> explike_with_avar(f64 mu, ArrayRef<f64> x, ArrayRef<u8> ce
 }
 
 f64 lognlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq) noexcept {
-    const f64 nanv = qnan();
+    const f64 nanv = keel::kNaN;
     const usize n = x.size();
     if (n == 0) {
         return 0.0;
@@ -595,19 +592,19 @@ Result<LognlikeResult> lognlike_with_avar(f64 mu, f64 sigma, ArrayRef<f64> x, Ar
 f64 gamlike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
     const usize n = x.size();
     if (n == 0) {
-        return pinf();
+        return keel::kInf;
     }
     if (!(a > 0.0) || !(b > 0.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     f64 sum_log_x = 0.0;
     f64 sx = 0.0;
     for (usize i = 0; i < n; ++i) {
         if (is_nan(x[i])) {
-            return qnan();
+            return keel::kNaN;
         }
         if (x[i] <= 0.0) {
-            return pinf();
+            return keel::kInf;
         }
         sum_log_x += keel::log(x[i]);
         sx += x[i];
@@ -619,16 +616,16 @@ f64 gamlike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
 f64 betalike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
     const usize n = x.size();
     if (n == 0) {
-        return pinf();
+        return keel::kInf;
     }
     if (!(a > 0.0) || !(b > 0.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     f64 sum_log = 0.0;
     f64 sum_log1m = 0.0;
     for (usize i = 0; i < n; ++i) {
         if (!(x[i] > 0.0 && x[i] < 1.0)) {
-            return qnan();
+            return keel::kNaN;
         }
         sum_log += keel::log(x[i]);
         sum_log1m += keel::log1p(-x[i]);
@@ -644,12 +641,12 @@ f64 wbllike(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens,
         return 0.0;
     }
     if (!(scale > 0.0) || !(shape > 0.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     const bool use_c = !cens.empty();
     const bool use_f = !freq.empty();
     if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 log_a = keel::log(scale);
     const f64 log_k = keel::log(shape);
@@ -661,7 +658,7 @@ f64 wbllike(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens,
         }
         const f64 xi = x[i];
         if (!(xi > 0.0)) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 pow_term = keel::pow(xi / scale, shape);
         const bool is_cens = use_c && (cens[i] != 0u);
@@ -680,12 +677,12 @@ f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> 
         return 0.0;
     }
     if (!(sigma > 0.0) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     const bool use_c = !cens.empty();
     const bool use_f = !freq.empty();
     if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 inv_s = 1.0 / sigma;
     const f64 log_s = keel::log(sigma);
@@ -697,7 +694,7 @@ f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> 
         }
         const f64 xi = x[i];
         if (is_nan(xi)) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 z = (xi - mu) * inv_s;
         const f64 ez = keel::exp(z);
@@ -714,17 +711,17 @@ f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> 
 f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
     const usize n = x.size();
     if (n == 0) {
-        return pinf();
+        return keel::kInf;
     }
     if (!(sigma > 0.0) || is_nan(k) || is_nan(mu)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (k == 0.0) {
         f64 sz = 0.0;
         f64 sexp = 0.0;
         for (usize i = 0; i < n; ++i) {
             if (is_nan(x[i])) {
-                return qnan();
+                return keel::kNaN;
             }
             const f64 z = (x[i] - mu) / sigma;
             sz += z;
@@ -736,12 +733,12 @@ f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
     f64 st_invk = 0.0;
     for (usize i = 0; i < n; ++i) {
         if (is_nan(x[i])) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 z = (x[i] - mu) / sigma;
         const f64 kz = k * z;
         if (kz <= -1.0) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 lt = keel::log1p(kz);
         slog_t += lt;
@@ -753,19 +750,19 @@ f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
 f64 gplike(f64 k, f64 sigma, ArrayRef<f64> x) noexcept {
     const usize n = x.size();
     if (n == 0) {
-        return pinf();
+        return keel::kInf;
     }
     if (sigma == 0.0 || is_nan(sigma) || is_nan(k)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (sigma < 0.0) {
-        return -pinf();
+        return -keel::kInf;
     }
     if (k == 0.0) {
         f64 sx = 0.0;
         for (usize i = 0; i < n; ++i) {
             if (is_nan(x[i])) {
-                return qnan();
+                return keel::kNaN;
             }
             sx += x[i];
         }
@@ -774,11 +771,11 @@ f64 gplike(f64 k, f64 sigma, ArrayRef<f64> x) noexcept {
     f64 slog_t = 0.0;
     for (usize i = 0; i < n; ++i) {
         if (is_nan(x[i])) {
-            return qnan();
+            return keel::kNaN;
         }
         const f64 kz = k * x[i] / sigma;
         if (kz <= -1.0) {
-            return pinf();
+            return keel::kInf;
         }
         slog_t += keel::log1p(kz);
     }

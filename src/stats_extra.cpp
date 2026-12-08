@@ -19,9 +19,6 @@ namespace {
 
 constexpr f64 kMadToStd = 1.4826022185056018;
 
-inline f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-inline f64 pinf() noexcept { return Limits<f64>::infinity(); }
-
 inline f64 rank_tail_from_lu(CorrTail tail, f64 lower, f64 upper) noexcept {
     switch (tail) {
     case CorrTail::Left:
@@ -31,7 +28,7 @@ inline f64 rank_tail_from_lu(CorrTail tail, f64 lower, f64 upper) noexcept {
     case CorrTail::Both:
         return min(1.0, 2.0 * min(lower, upper));
     }
-    return qnan();
+    return keel::kNaN;
 }
 
 f64 as89_upper(f64 d_stat, usize n, f64 n3c) noexcept {
@@ -52,7 +49,7 @@ f64 as89_upper(f64 d_stat, usize n, f64 n3c) noexcept {
 
 f64 win_median_inplace(f64* w, usize n) noexcept {
     if (n == 0) {
-        return qnan();
+        return keel::kNaN;
     }
     if (n == 1) {
         return w[0];
@@ -161,7 +158,7 @@ Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* all
     nz.reserve(n);
     for (usize i = 0; i < n; ++i) {
         if (is_nan(x[i])) {
-            out_ranks[i] = qnan();
+            out_ranks[i] = keel::kNaN;
         } else {
             nz.emplace_back(x[i], i);
         }
@@ -199,7 +196,7 @@ Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* all
 
 f64 corr_pearson_pval(CorrTail tail, f64 r, usize n) noexcept {
     if (n < 3 || is_nan(r)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (keel::abs(r) >= 1.0) {
         const bool pos = (r > 0.0);
@@ -222,7 +219,7 @@ f64 corr_pearson_pval(CorrTail tail, f64 r, usize n) noexcept {
     case CorrTail::Left:
         return min(1.0, t_cdf(t, df));
     }
-    return qnan();
+    return keel::kNaN;
 }
 
 Result<TailBounds> corr_kendall_exact_lu(f64 tau, usize n, Allocator* alloc) {
@@ -270,7 +267,7 @@ Result<TailBounds> corr_kendall_exact_lu(f64 tau, usize n, Allocator* alloc) {
 
 f64 corr_kendall_normal_pval(CorrTail tail, f64 tau, usize n) noexcept {
     if (n < 2 || is_nan(tau)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (keel::abs(tau) >= 1.0) {
         return rank_tail_from_lu(tail, tau > 0.0 ? 1.0 : 0.0, tau > 0.0 ? 0.0 : 1.0);
@@ -286,7 +283,7 @@ f64 corr_kendall_normal_pval(CorrTail tail, f64 tau, usize n) noexcept {
     case CorrTail::Both:
         return min(1.0, 2.0 * min(phi, 1.0 - phi));
     }
-    return qnan();
+    return keel::kNaN;
 }
 
 Result<f64> corr_spearman_no_ties_pval(CorrTail tail, f64 rho, usize n, Allocator* alloc) {
@@ -386,7 +383,7 @@ Result<OutlierBounds> grubbs_outliers(ArrayRef<f64> x, f64 alpha, MutArrayRef<u8
     for (usize i = 0; i < n; ++i) {
         out_mask[i] = 0;
     }
-    OutlierBounds out_bounds{qnan(), -pinf(), pinf()};
+    OutlierBounds out_bounds{keel::kNaN, -keel::kInf, keel::kInf};
 
     ArenaTemp scratch = get_scratch(alloc);
     Array<f64> v(scratch.allocator());
@@ -456,7 +453,7 @@ Result<OutlierBounds> gesd_outliers(ArrayRef<f64> x, f64 alpha, i64 max_outliers
     for (usize i = 0; i < n; ++i) {
         out_mask[i] = 0;
     }
-    OutlierBounds out_bounds{qnan(), -pinf(), pinf()};
+    OutlierBounds out_bounds{keel::kNaN, -keel::kInf, keel::kInf};
 
     ArenaTemp scratch = get_scratch(alloc);
     Array<f64> v(scratch.allocator());
@@ -506,7 +503,7 @@ Result<OutlierBounds> gesd_outliers(ArrayRef<f64> x, f64 alpha, i64 max_outliers
                 jmax = j;
             }
         }
-        rstat[it] = (astd[it] > 0.0) ? (amax / astd[it]) : ((amax > 0.0) ? pinf() : 0.0);
+        rstat[it] = (astd[it] > 0.0) ? (amax / astd[it]) : ((amax > 0.0) ? keel::kInf : 0.0);
         v.remove_at(jmax);
         // Rosner (1983): p = 1 - alpha / (2*(n - i + 1)), df = n - i - 1 = nm1 - 2.
         const f64 dof = nm1 - 2.0;
@@ -560,7 +557,7 @@ Error smooth_gaussian(StridedVecRef<f64> src, i64 kb, i64 kf, f64 sigma, bool om
             ssum += wt * v;
             sw += wt;
         }
-        dst(as<usize>(i)) = (sw > 0.0) ? (ssum / sw) : qnan();
+        dst(as<usize>(i)) = (sw > 0.0) ? (ssum / sw) : keel::kNaN;
     }
     return Error::ok();
 }
@@ -828,10 +825,10 @@ Error hampel_1d(ArrayRef<f64> src, i32 k, f64 nsigmas, MutArrayRef<f64> dst, Mut
         }
         const usize ui = as<usize>(i);
         if (len == 0) {
-            dst[ui] = qnan();
+            dst[ui] = keel::kNaN;
             if (!mask.empty()) mask[ui] = 0u;
-            if (!median_out.empty()) median_out[ui] = qnan();
-            if (!sigma_out.empty()) sigma_out[ui] = qnan();
+            if (!median_out.empty()) median_out[ui] = keel::kNaN;
+            if (!sigma_out.empty()) sigma_out[ui] = keel::kNaN;
             continue;
         }
         const f64 med = win_median_inplace(copy1.data(), len);
@@ -928,7 +925,7 @@ Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
         for (usize i = 0; i < n; ++i) {
             const f64* xi = &xv[i * d];
             i32 best = 0;
-            f64 bd = pinf();
+            f64 bd = keel::kInf;
             for (i32 c = 0; c < k; ++c) {
                 const f64 dist = sq_dist(xi, &cv[as<usize>(c) * d], d);
                 if (dist < bd) {

@@ -10,17 +10,13 @@ namespace stem::stats {
 
 namespace {
 
-[[nodiscard]] inline f64 qnan() noexcept {
-    return Limits<f64>::quiet_nan();
-}
-
 [[nodiscard]] f64 win_median_inplace(f64* w, usize n) noexcept {
     if (n == 0) {
-        return qnan();
+        return keel::kNaN;
     }
     for (usize i = 0; i < n; ++i) {
         if (is_nan(w[i])) {
-            return qnan();
+            return keel::kNaN;
         }
     }
     if (n == 1) {
@@ -43,10 +39,10 @@ namespace {
 
 [[nodiscard]] f64 win_var(const f64* w, usize n, i32 norm_flag) noexcept {
     if (n == 0) {
-        return qnan();
+        return keel::kNaN;
     }
     if (n == 1) {
-        return is_nan(w[0]) ? qnan() : 0.0;
+        return is_nan(w[0]) ? keel::kNaN : 0.0;
     }
     f64 sum = 0.0;
     for (usize i = 0; i < n; ++i) {
@@ -54,7 +50,7 @@ namespace {
     }
     const f64 mean_val = sum / as<f64>(n);
     if (is_nan(mean_val)) {
-        return qnan();
+        return keel::kNaN;
     }
     f64 sq = 0.0;
     for (usize i = 0; i < n; ++i) {
@@ -67,7 +63,7 @@ namespace {
 
 [[nodiscard]] f64 reduce_window(f64* w, usize n, MovingOp op, i32 norm_flag) noexcept {
     if (n == 0) {
-        return qnan();
+        return keel::kNaN;
     }
     switch (op) {
     case MovingOp::Mean: {
@@ -87,11 +83,11 @@ namespace {
     case MovingOp::Min: {
         f64 m = w[0];
         if (is_nan(m)) {
-            return qnan();
+            return keel::kNaN;
         }
         for (usize i = 1; i < n; ++i) {
             if (is_nan(w[i])) {
-                return qnan();
+                return keel::kNaN;
             }
             if (w[i] < m) {
                 m = w[i];
@@ -102,11 +98,11 @@ namespace {
     case MovingOp::Max: {
         f64 m = w[0];
         if (is_nan(m)) {
-            return qnan();
+            return keel::kNaN;
         }
         for (usize i = 1; i < n; ++i) {
             if (is_nan(w[i])) {
-                return qnan();
+                return keel::kNaN;
             }
             if (w[i] > m) {
                 m = w[i];
@@ -130,7 +126,7 @@ namespace {
     case MovingOp::Mad: {
         const f64 med = win_median_inplace(w, n);
         if (is_nan(med)) {
-            return qnan();
+            return keel::kNaN;
         }
         for (usize i = 0; i < n; ++i) {
             w[i] = keel::abs(w[i] - med);
@@ -138,7 +134,7 @@ namespace {
         return win_median_inplace(w, n);
     }
     }
-    return qnan();
+    return keel::kNaN;
 }
 
 void run_sample_points(ArrayRef<f64> src, MovingOp op, MovingEndpoint ep, f64 ep_fill,
@@ -165,7 +161,7 @@ void run_sample_points(ArrayRef<f64> src, MovingOp op, MovingEndpoint ep, f64 ep
         usize buf_n = 0;
         if (left_out) {
             if (ep == MovingEndpoint::Fill && !omit_nan) {
-                buf[buf_n++] = qnan();
+                buf[buf_n++] = keel::kNaN;
             } else if (ep == MovingEndpoint::Scalar && !(omit_nan && is_nan(ep_fill))) {
                 buf[buf_n++] = ep_fill;
             }
@@ -182,7 +178,7 @@ void run_sample_points(ArrayRef<f64> src, MovingOp op, MovingEndpoint ep, f64 ep
         }
         if (right_out) {
             if (ep == MovingEndpoint::Fill && !omit_nan) {
-                buf[buf_n++] = qnan();
+                buf[buf_n++] = keel::kNaN;
             } else if (ep == MovingEndpoint::Scalar && !(omit_nan && is_nan(ep_fill))) {
                 buf[buf_n++] = ep_fill;
             }
@@ -324,7 +320,7 @@ Error moving_1d(ArrayRef<f64> src, MovingOp op, i64 kb, i64 kf,
         return Error{ErrorCode::InvalidArgument};
     }
     const i64 full_len = kb + kf + 1;
-    const f64 pad_val = (ep == MovingEndpoint::Fill) ? qnan() : ep_fill;
+    const f64 pad_val = (ep == MovingEndpoint::Fill) ? keel::kNaN : ep_fill;
     const usize n = src.size();
     const i64 n_i64 = as<i64>(n);
     Array<f64> buf(as<usize>(full_len), salloc);

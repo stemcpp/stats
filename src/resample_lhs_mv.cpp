@@ -18,11 +18,6 @@ namespace stem::stats {
 
 namespace {
 
-constexpr f64 kPi = 3.14159265358979323846;
-
-[[nodiscard]] inline f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
-[[nodiscard]] inline f64 pinf() noexcept { return Limits<f64>::infinity(); }
-
 [[nodiscard]] inline bool mul_overflows(usize a, usize b) noexcept {
     return a != 0u && b > Limits<usize>::kMax / a;
 }
@@ -129,7 +124,7 @@ struct RngUrbg {
 
 [[nodiscard]] inline f64 norm_phi(f64 x) noexcept {
     if (is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return (x > 0.0) ? 1.0 : 0.0;
@@ -139,7 +134,7 @@ struct RngUrbg {
 
 [[nodiscard]] inline f64 student_t_cdf_ext(f64 x, f64 df) noexcept {
     if (is_nan(x)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (is_inf(x)) {
         return (x > 0.0) ? 1.0 : 0.0;
@@ -185,7 +180,7 @@ struct RngUrbg {
 [[nodiscard]] f64 sorted_quantile_linear(ArrayRef<f64> sorted, f64 q) noexcept {
     const usize n = sorted.size();
     if (n == 0u) {
-        return qnan();
+        return keel::kNaN;
     }
     if (n == 1u) {
         return sorted[0u];
@@ -225,7 +220,7 @@ void build_one_lhs(f64* od, usize n, usize p, bool smooth, RngStreams rng, RngUr
     if (n < 2u) {
         return 0.0;
     }
-    f64 best = pinf();
+    f64 best = keel::kInf;
     for (usize i = 0u; i < n; ++i) {
         for (usize k = i + 1u; k < n; ++k) {
             f64 s = 0.0;
@@ -290,10 +285,10 @@ void build_one_lhs(f64* od, usize n, usize p, bool smooth, RngStreams rng, RngUr
 
 f64 rand_gamma_unit(RngStreams rng, f64 a) noexcept {
     if (!(a > 0.0)) {
-        return (a == 0.0) ? 0.0 : qnan();
+        return (a == 0.0) ? 0.0 : keel::kNaN;
     }
     if (is_inf(a)) {
-        return pinf();
+        return keel::kInf;
     }
     const f64 d = (a < 1.0 ? (a + 1.0) : a) - 1.0 / 3.0;
     const f64 c = 1.0 / keel::sqrt(9.0 * d);
@@ -318,10 +313,10 @@ f64 rand_gamma_unit(RngStreams rng, f64 a) noexcept {
 
 f64 rand_poisson(RngStreams rng, f64 lambda) noexcept {
     if (!(lambda > 0.0)) {
-        return (lambda == 0.0) ? 0.0 : qnan();
+        return (lambda == 0.0) ? 0.0 : keel::kNaN;
     }
     if (!is_finite(lambda)) {
-        return qnan();
+        return keel::kNaN;
     }
     f64 k = 0.0;
     while (lambda >= 15.0) {
@@ -347,7 +342,7 @@ f64 rand_poisson(RngStreams rng, f64 lambda) noexcept {
 
 f64 rand_binomial(RngStreams rng, f64 n, f64 p) noexcept {
     if (!(n >= 0.0) || !is_finite(n) || keel::floor(n) != n || !(p >= 0.0 && p <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (n == 0.0 || p == 0.0) {
         return 0.0;
@@ -366,7 +361,7 @@ f64 rand_binomial(RngStreams rng, f64 n, f64 p) noexcept {
 
 f64 rand_negbin(RngStreams rng, f64 r, f64 p) noexcept {
     if (!(r > 0.0) || !is_finite(r) || !(p > 0.0 && p <= 1.0)) {
-        return qnan();
+        return keel::kNaN;
     }
     if (p == 1.0) {
         return 0.0;
@@ -385,14 +380,14 @@ f64 rand_hypergeom(RngStreams rng, f64 m, f64 k, f64 n) noexcept {
     if (!(m >= 0.0) || !(k >= 0.0) || !(n >= 0.0) || !is_finite(m) || !is_finite(k) ||
         !is_finite(n) || keel::floor(m) != m || keel::floor(k) != k || keel::floor(n) != n ||
         k > m || n > m) {
-        return qnan();
+        return keel::kNaN;
     }
     return hyge_inv(draw_uniform(rng), m, k, n);
 }
 
 f64 rand_ncx2(RngStreams rng, f64 df, f64 delta) noexcept {
     if (!(df > 0.0) || !is_finite(df) || !(delta >= 0.0) || !is_finite(delta)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 j = (delta == 0.0) ? 0.0 : rand_poisson(rng, 0.5 * delta);
     return 2.0 * rand_gamma_unit(rng, 0.5 * df + j);
@@ -400,7 +395,7 @@ f64 rand_ncx2(RngStreams rng, f64 df, f64 delta) noexcept {
 
 f64 rand_nct(RngStreams rng, f64 nu, f64 delta) noexcept {
     if (!(nu > 0.0) || !is_finite(delta)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 z = draw_normal(rng);
     if (is_inf(nu)) {
@@ -416,7 +411,7 @@ f64 rand_nct(RngStreams rng, f64 nu, f64 delta) noexcept {
 f64 rand_ncf(RngStreams rng, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (!(nu1 > 0.0) || !is_finite(nu1) || !(nu2 > 0.0) || !is_finite(nu2) || !(delta >= 0.0) ||
         !is_finite(delta)) {
-        return qnan();
+        return keel::kNaN;
     }
     const f64 x1 = rand_ncx2(rng, nu1, delta);
     f64 x2 = 2.0 * rand_gamma_unit(rng, 0.5 * nu2);
@@ -724,7 +719,7 @@ Error mnrnd_sample(MatRef<f64> p_mat, usize n_trials, usize cases, RngStreams rn
         }
         if (any_nan) {
             for (usize j = 0u; j < k; ++j) {
-                out_r(r, j) = qnan();
+                out_r(r, j) = keel::kNaN;
             }
             continue;
         }
@@ -1001,7 +996,7 @@ Error mvncdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> mu, MatRef<
                     const f64 l = (lower(r, j) - m) / sd[j];
                     const f64 pl = norm_phi(l);
                     const f64 diff = pu - pl;
-                    p *= is_nan(diff) ? qnan() : max(0.0, diff);
+                    p *= is_nan(diff) ? keel::kNaN : max(0.0, diff);
                 } else {
                     p *= pu;
                 }
@@ -1028,7 +1023,7 @@ Error mvncdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> mu, MatRef<
                 const f64 kl = (lower(r, 1u) - m1) / sd[1u];
                 const f64 p = bivnorm_cdf(hu, ku, rho) - bivnorm_cdf(hl, ku, rho) -
                               bivnorm_cdf(hu, kl, rho) + bivnorm_cdf(hl, kl, rho);
-                out_y[r] = is_nan(p) ? qnan() : max(0.0, p);
+                out_y[r] = is_nan(p) ? keel::kNaN : max(0.0, p);
             }
             if (!out_err.empty()) {
                 out_err[r] = 0.0;
@@ -1038,24 +1033,24 @@ Error mvncdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> mu, MatRef<
     }
 
     const MatRef<f64> l_mat(l_corr.as_ref(), d, d);
-    Array<f64> ql(d, -pinf(), sa);
+    Array<f64> ql(d, -keel::kInf, sa);
     Array<f64> qu(d, 0.0, sa);
     for (usize r = 0u; r < n; ++r) {
         bool any_nan = false;
         for (usize j = 0u; j < d; ++j) {
             const f64 m = mu_at(mu, r, j, d);
             qu[j] = (upper(r, j) - m) / sd[j];
-            ql[j] = has_box ? ((lower(r, j) - m) / sd[j]) : -pinf();
+            ql[j] = has_box ? ((lower(r, j) - m) / sd[j]) : -keel::kInf;
             if (is_nan(qu[j]) || is_nan(ql[j])) {
                 any_nan = true;
             }
         }
         if (any_nan) {
-            out_y[r] = qnan();
+            out_y[r] = keel::kNaN;
         } else {
             const Result<f64> res =
                 genz_sov_mvncdf(l_mat, ql.as_ref(), qu.as_ref(), max_evals_eff, tol_eff, sa);
-            out_y[r] = res.is_ok() ? *res : qnan();
+            out_y[r] = res.is_ok() ? *res : keel::kNaN;
         }
         if (!out_err.empty()) {
             out_err[r] = tol_eff;
@@ -1111,7 +1106,7 @@ Error mvtcdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> corr, f64 d
             } else {
                 const f64 fl = student_t_cdf_ext(lower(r, 0u), df);
                 const f64 diff = fu - fl;
-                out_y[r] = is_nan(diff) ? qnan() : max(0.0, diff);
+                out_y[r] = is_nan(diff) ? keel::kNaN : max(0.0, diff);
             }
             if (!out_err.empty()) {
                 out_err[r] = 0.0;
@@ -1174,7 +1169,7 @@ Error mvtcdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> corr, f64 d
     }
 
     const MatRef<f64> l_mat(l_corr.as_ref(), d, d);
-    Array<f64> xl(d, -pinf(), sa);
+    Array<f64> xl(d, -keel::kInf, sa);
     Array<f64> xu(d, 0.0, sa);
     const f64 err_est = 1.0 / keel::sqrt(as<f64>(n_samples));
 
@@ -1182,17 +1177,17 @@ Error mvtcdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> corr, f64 d
         bool any_nan = false;
         for (usize j = 0u; j < d; ++j) {
             xu[j] = upper(r, j);
-            xl[j] = has_box ? lower(r, j) : -pinf();
+            xl[j] = has_box ? lower(r, j) : -keel::kInf;
             if (is_nan(xu[j]) || is_nan(xl[j])) {
                 any_nan = true;
             }
         }
         if (any_nan) {
-            out_y[r] = qnan();
+            out_y[r] = keel::kNaN;
         } else {
             const Result<f64> res =
                 mvtcdf_mc(l_mat, df, xl.as_ref(), xu.as_ref(), n_samples, 12345ULL + as<u64>(r), sa);
-            out_y[r] = res.is_ok() ? *res : qnan();
+            out_y[r] = res.is_ok() ? *res : keel::kNaN;
         }
         if (!out_err.empty()) {
             out_err[r] = err_est;
@@ -1420,7 +1415,7 @@ Error copula_cdf_batch(CopulaFamily fam, MatRef<f64> u, ArrayRef<f64> param, f64
                 }
             }
             if (has_nan) {
-                out_y[i] = qnan();
+                out_y[i] = keel::kNaN;
                 row_done[i] = u8{1};
                 continue;
             }
@@ -1432,7 +1427,7 @@ Error copula_cdf_batch(CopulaFamily fam, MatRef<f64> u, ArrayRef<f64> param, f64
             for (usize j = 0u; j < d; ++j) {
                 const f64 uij = u(i, j);
                 if (uij >= 1.0) {
-                    z_mat[i + j * n] = pinf();
+                    z_mat[i + j * n] = keel::kInf;
                 } else {
                     z_mat[i + j * n] =
                         use_gauss ? norm_inv(uij, 0.0, 1.0) : t_inv(uij, df);
@@ -1943,7 +1938,7 @@ Error bootci_interval(i32 kind, ArrayRef<f64> boot_vals, f64 theta_hat, ArrayRef
             }
         }
         const f64 prop = (as<f64>(lt_cnt) + 0.5 * as<f64>(eq_cnt)) / as<f64>(b);
-        const f64 z0 = (prop <= 0.0) ? -pinf() : ((prop >= 1.0) ? pinf() : norm_inv(prop, 0.0, 1.0));
+        const f64 z0 = (prop <= 0.0) ? -keel::kInf : ((prop >= 1.0) ? keel::kInf : norm_inv(prop, 0.0, 1.0));
 
         f64 a = 0.0;
         if (jack_vals.size() >= 2u) {

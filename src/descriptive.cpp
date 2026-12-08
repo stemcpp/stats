@@ -1,14 +1,13 @@
 #include "stem/stats.h"
 
 #include "keel/arena.h"
+#include "keel/math.h"
 
 using namespace keel;
 
 namespace stem::stats {
 
 namespace {
-
-[[nodiscard]] constexpr f64 qnan() noexcept { return Limits<f64>::quiet_nan(); }
 
 void sort_f64(f64* data, usize n) noexcept {
     if (n < 2) return;
@@ -36,7 +35,7 @@ void sort_f64(f64* data, usize n) noexcept {
 
 f64 mean(ArrayRef<f64> x) noexcept {
     const usize n = x.size();
-    if (n == 0) return qnan();
+    if (n == 0) return keel::kNaN;
     f64 sum = 0.0;
     for (usize i = 0; i < n; ++i) sum += x[i];
     return sum / as<f64>(n);
@@ -44,13 +43,13 @@ f64 mean(ArrayRef<f64> x) noexcept {
 
 f64 var(ArrayRef<f64> x, bool population) noexcept {
     const usize n = x.size();
-    if (n == 0) return qnan();
+    if (n == 0) return keel::kNaN;
     if (n == 1) {
-        if (!is_finite(x[0])) return qnan();
-        return population ? 0.0 : qnan();
+        if (!is_finite(x[0])) return keel::kNaN;
+        return population ? 0.0 : keel::kNaN;
     }
     const f64 m = mean(x);
-    if (!is_finite(m)) return qnan();
+    if (!is_finite(m)) return keel::kNaN;
     f64 ss = 0.0;
     f64 corr = 0.0;
     for (usize i = 0; i < n; ++i) {
@@ -60,7 +59,7 @@ f64 var(ArrayRef<f64> x, bool population) noexcept {
     }
     const f64 denom = population ? as<f64>(n) : as<f64>(n - 1);
     const f64 v = (ss - (corr * corr) / as<f64>(n)) / denom;
-    return is_nan(v) ? qnan() : max(0.0, v);
+    return is_nan(v) ? keel::kNaN : max(0.0, v);
 }
 
 f64 stddev(ArrayRef<f64> x, bool population) noexcept {
@@ -69,16 +68,16 @@ f64 stddev(ArrayRef<f64> x, bool population) noexcept {
 
 f64 skewness(ArrayRef<f64> x, bool bias_corrected) noexcept {
     const usize n = x.size();
-    if (n == 0) return qnan();
+    if (n == 0) return keel::kNaN;
     const f64 m = mean(x);
-    if (!is_finite(m)) return qnan();
+    if (!is_finite(m)) return keel::kNaN;
     f64 scale = 0.0;
     for (usize i = 0; i < n; ++i) {
         const f64 ad = keel::abs(x[i] - m);
-        if (is_nan(ad)) return qnan();
+        if (is_nan(ad)) return keel::kNaN;
         if (ad > scale) scale = ad;
     }
-    if (!(scale > 0.0)) return qnan();
+    if (!(scale > 0.0)) return keel::kNaN;
     const f64 inv_s = 1.0 / scale;
     f64 m2 = 0.0;
     f64 m3 = 0.0;
@@ -91,25 +90,25 @@ f64 skewness(ArrayRef<f64> x, bool bias_corrected) noexcept {
     const f64 nf = as<f64>(n);
     m2 /= nf;
     m3 /= nf;
-    if (!(m2 > 0.0)) return qnan();
+    if (!(m2 > 0.0)) return keel::kNaN;
     const f64 g1 = m3 / (m2 * keel::sqrt(m2));
     if (!bias_corrected) return g1;
-    if (n < 3) return qnan();
+    if (n < 3) return keel::kNaN;
     return g1 * keel::sqrt(nf * (nf - 1.0)) / (nf - 2.0);
 }
 
 f64 kurtosis(ArrayRef<f64> x, bool bias_corrected) noexcept {
     const usize n = x.size();
-    if (n == 0) return qnan();
+    if (n == 0) return keel::kNaN;
     const f64 m = mean(x);
-    if (!is_finite(m)) return qnan();
+    if (!is_finite(m)) return keel::kNaN;
     f64 scale = 0.0;
     for (usize i = 0; i < n; ++i) {
         const f64 ad = keel::abs(x[i] - m);
-        if (is_nan(ad)) return qnan();
+        if (is_nan(ad)) return keel::kNaN;
         if (ad > scale) scale = ad;
     }
-    if (!(scale > 0.0)) return qnan();
+    if (!(scale > 0.0)) return keel::kNaN;
     const f64 inv_s = 1.0 / scale;
     f64 m2 = 0.0;
     f64 m4 = 0.0;
@@ -122,10 +121,10 @@ f64 kurtosis(ArrayRef<f64> x, bool bias_corrected) noexcept {
     const f64 nf = as<f64>(n);
     m2 /= nf;
     m4 /= nf;
-    if (!(m2 > 0.0)) return qnan();
+    if (!(m2 > 0.0)) return keel::kNaN;
     const f64 k = m4 / (m2 * m2);
     if (!bias_corrected) return k;
-    if (n < 4) return qnan();
+    if (n < 4) return keel::kNaN;
     return ((nf - 1.0) / ((nf - 2.0) * (nf - 3.0))) * ((nf + 1.0) * k - 3.0 * (nf - 1.0)) + 3.0;
 }
 
@@ -230,13 +229,13 @@ f64 geomean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
     usize k = 0;
     for (usize i = 0; i < x.size(); ++i) {
         if (omit_nan && is_nan(x[i])) continue;
-        if (x[i] < 0.0) return qnan();
+        if (x[i] < 0.0) return keel::kNaN;
         if (x[i] == 0.0) return 0.0;
-        if (is_nan(x[i])) return qnan();
+        if (is_nan(x[i])) return keel::kNaN;
         sum += keel::log(x[i]);
         ++k;
     }
-    if (k == 0) return qnan();
+    if (k == 0) return keel::kNaN;
     return keel::exp(sum / as<f64>(k));
 }
 
@@ -245,17 +244,17 @@ f64 harmmean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
     usize k = 0;
     for (usize i = 0; i < x.size(); ++i) {
         if (omit_nan && is_nan(x[i])) continue;
-        if (is_nan(x[i]) || x[i] <= 0.0) return qnan();
+        if (is_nan(x[i]) || x[i] <= 0.0) return keel::kNaN;
         sum += 1.0 / x[i];
         ++k;
     }
-    if (k == 0) return qnan();
+    if (k == 0) return keel::kNaN;
     return as<f64>(k) / sum;
 }
 
 f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept {
     const usize n = x.size();
-    if (n == 0 || order < 0) return qnan();
+    if (n == 0 || order < 0) return keel::kNaN;
     if (order == 0) return 1.0;
     if (order == 1) return 0.0;
     const f64 m = mean(x);
@@ -268,15 +267,15 @@ f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept {
 
 f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor, Allocator* alloc) {
     const usize n = x.size();
-    if (n == 0 || !(pct >= 0.0 && pct < 100.0)) return qnan();
+    if (n == 0 || !(pct >= 0.0 && pct < 100.0)) return keel::kNaN;
     const f64 kf = as<f64>(n) * pct / 200.0;
     const usize k =
         use_floor ? as<usize>(keel::floor(kf)) : as<usize>(max(0.0, keel::ceil(kf - 0.5)));
-    if (2 * k >= n) return qnan();
+    if (2 * k >= n) return keel::kNaN;
     ArenaTemp scratch = get_scratch(alloc);
     Array<f64> buf(x, scratch.allocator());
     for (usize i = 0; i < n; ++i) {
-        if (is_nan(buf[i])) return qnan();
+        if (is_nan(buf[i])) return keel::kNaN;
     }
     sort_f64(buf.data(), n);
     f64 sum = 0.0;
@@ -292,7 +291,7 @@ f64 mad_1d(ArrayRef<f64> x, bool median_based, Allocator* alloc) {
         if (!is_nan(x[i])) clean.push_back(x[i]);
     }
     const usize k = clean.size();
-    if (k == 0) return qnan();
+    if (k == 0) return keel::kNaN;
     if (!median_based) {
         f64 m = 0.0;
         for (usize i = 0; i < k; ++i) m += clean[i];
@@ -302,11 +301,11 @@ f64 mad_1d(ArrayRef<f64> x, bool median_based, Allocator* alloc) {
         return s / as<f64>(k);
     }
     const auto med_res = quantile(clean.as_ref(), 0.5, scratch.allocator());
-    if (med_res.is_err()) return qnan();
+    if (med_res.is_err()) return keel::kNaN;
     const f64 med = *med_res;
     Array<f64> dev(k, 0.0, scratch.allocator());
     for (usize i = 0; i < k; ++i) dev[i] = keel::abs(clean[i] - med);
-    return quantile(dev.as_ref(), 0.5, scratch.allocator()).value_or(qnan());
+    return quantile(dev.as_ref(), 0.5, scratch.allocator()).value_or(keel::kNaN);
 }
 
 DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc) {
@@ -314,12 +313,12 @@ DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc) {
     const usize n = x.size();
     out.count = n;
     if (n == 0) {
-        out.max_val = qnan();
-        out.min_val = qnan();
-        out.mean_val = qnan();
-        out.median_val = qnan();
-        out.range_val = qnan();
-        out.std_val = qnan();
+        out.max_val = keel::kNaN;
+        out.min_val = keel::kNaN;
+        out.mean_val = keel::kNaN;
+        out.median_val = keel::kNaN;
+        out.range_val = keel::kNaN;
+        out.std_val = keel::kNaN;
         return out;
     }
     f64 mn = x[0];
@@ -335,7 +334,7 @@ DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc) {
     }
     const f64 m = sum / as<f64>(n);
     ArenaTemp scratch = get_scratch(alloc);
-    f64 med = qnan();
+    f64 med = keel::kNaN;
     if (!any_nan) {
         Array<f64> sorted(x, scratch.allocator());
         sort_f64(sorted.data(), n);
