@@ -1,8 +1,10 @@
 #pragma once
 
 #include "keel/array.h"
+#include "keel/complex.h"
 #include "keel/core.h"
 #include "keel/error.h"
+#include "keel/function_ref.h"
 #include "keel/math.h"
 #include "keel/md_ref.h"
 #include "keel/memory.h"
@@ -14,9 +16,11 @@ namespace stem::stats {
 using keel::Allocator;
 using keel::Array;
 using keel::ArrayRef;
+using keel::c64;
 using keel::Error;
 using keel::ErrorCode;
 using keel::f64;
+using keel::FunctionRef;
 using keel::i32;
 using keel::i64;
 using keel::Limits;
@@ -26,6 +30,7 @@ using keel::MutMatRef;
 using keel::MutStridedVecRef;
 using keel::Result;
 using keel::StridedVecRef;
+using keel::u32;
 using keel::u64;
 using keel::u8;
 using keel::usize;
@@ -1254,5 +1259,400 @@ enum class FillMissingMethod : u8 {
                                       Allocator* alloc = nullptr);
 [[nodiscard]] f64 eval_mean_silhouette(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k,
                                        Allocator* alloc = nullptr);
+
+// ============================================================================
+// Moving-Window Statistics & Spline Buffer Helpers
+// ============================================================================
+
+enum class MovingOp : u8 {
+    Mean = 0,
+    Sum = 1,
+    Min = 2,
+    Max = 3,
+    Prod = 4,
+    Median = 5,
+    Var = 6,
+    Std = 7,
+    Mad = 8,
+};
+
+enum class MovingEndpoint : u8 {
+    Shrink = 0,
+    Discard = 1,
+    Fill = 2,
+    Scalar = 3,
+};
+
+[[nodiscard]] usize moving_output_len(usize n, i64 kb, i64 kf, MovingEndpoint ep,
+                                      ArrayRef<f64> sample_pts = {}, f64 sp_kb = 0.0,
+                                      f64 sp_kf = 0.0) noexcept;
+
+[[nodiscard]] Error moving_1d(ArrayRef<f64> src, MovingOp op, i64 kb, i64 kf,
+                              MovingEndpoint ep, f64 ep_fill, bool omit_nan,
+                              i32 norm_flag, MutArrayRef<f64> dst,
+                              ArrayRef<f64> sample_pts = {}, f64 sp_kb = 0.0,
+                              f64 sp_kf = 0.0, Allocator* alloc = nullptr);
+
+[[nodiscard]] bool is_strictly_increasing(ArrayRef<f64> x) noexcept;
+[[nodiscard]] bool doubles_to_nonneg_usize(ArrayRef<f64> src, MutArrayRef<usize> dst) noexcept;
+void usize_to_doubles(ArrayRef<usize> src, MutArrayRef<f64> dst) noexcept;
+void ppmak_repack_coefs(ArrayRef<f64> raw_coefs, usize cr, usize cc, usize eff_d,
+                        usize pieces, MutArrayRef<f64> out_cm) noexcept;
+[[nodiscard]] bool fncmb_breaks_equal(ArrayRef<f64> b1, ArrayRef<f64> b2,
+                                      f64 tol = 1e-12) noexcept;
+void linear_combine_f64(ArrayRef<f64> a, f64 wa, ArrayRef<f64> b, f64 wb,
+                        MutArrayRef<f64> dst) noexcept;
+void round_f64_inplace(MutArrayRef<f64> data) noexcept;
+
+// ============================================================================
+// Random Sampling, Resampling, CV Partition, LHS & Multivariate Batch Kernels
+// ============================================================================
+
+struct RngStreams {
+    FunctionRef<f64()> next_uniform;
+    FunctionRef<f64()> next_normal;
+    FunctionRef<u32()> next_u32;
+};
+
+[[nodiscard]] f64 rand_gamma_unit(RngStreams rng, f64 a) noexcept;
+[[nodiscard]] f64 rand_poisson(RngStreams rng, f64 lambda) noexcept;
+[[nodiscard]] f64 rand_binomial(RngStreams rng, f64 n, f64 p) noexcept;
+[[nodiscard]] f64 rand_negbin(RngStreams rng, f64 r, f64 p) noexcept;
+[[nodiscard]] f64 rand_hypergeom(RngStreams rng, f64 m, f64 k, f64 n) noexcept;
+[[nodiscard]] f64 rand_ncx2(RngStreams rng, f64 df, f64 delta) noexcept;
+[[nodiscard]] f64 rand_nct(RngStreams rng, f64 nu, f64 delta) noexcept;
+[[nodiscard]] f64 rand_ncf(RngStreams rng, f64 nu1, f64 nu2, f64 delta) noexcept;
+
+[[nodiscard]] bool is_symmetric_matrix(MatRef<f64> m) noexcept;
+[[nodiscard]] Error psd_chol_factor(MatRef<f64> sigma, Array<f64>& out_l_cm,
+                                    usize& out_rank, Allocator* alloc = nullptr);
+[[nodiscard]] Error mvnrnd_sample(MatRef<f64> mu, MatRef<f64> t_or_sigma,
+                                  bool is_factor, usize cases, RngStreams rng,
+                                  MutMatRef<f64> out_r, Array<f64>* out_t = nullptr,
+                                  usize* out_rank = nullptr,
+                                  Allocator* alloc = nullptr);
+[[nodiscard]] Error mvtrnd_sample(MatRef<f64> corr, f64 df, usize cases,
+                                  RngStreams rng, MutMatRef<f64> out_r,
+                                  Allocator* alloc = nullptr);
+[[nodiscard]] Error mnrnd_sample(MatRef<f64> p_mat, usize n_trials, usize cases,
+                                 RngStreams rng, MutMatRef<f64> out_r,
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error wishrnd_sample(MatRef<f64> factor_or_sigma, bool is_factor,
+                                   f64 df, bool inverse_wishart, RngStreams rng,
+                                   MutMatRef<f64> out_w,
+                                   Allocator* alloc = nullptr);
+
+[[nodiscard]] Error mvncdf_batch(MatRef<f64> lower, MatRef<f64> upper,
+                                 MatRef<f64> mu, MatRef<f64> sigma,
+                                 usize max_evals, f64 tol,
+                                 MutArrayRef<f64> out_y,
+                                 MutArrayRef<f64> out_err = {},
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error mvtcdf_batch(MatRef<f64> lower, MatRef<f64> upper,
+                                 MatRef<f64> corr, f64 df, usize max_evals,
+                                 f64 tol, MutArrayRef<f64> out_y,
+                                 MutArrayRef<f64> out_err = {},
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error mvnpdf_batch(MatRef<f64> x, MatRef<f64> mu,
+                                 ArrayRef<f64> sigma_flat, i32 sigma_mode,
+                                 MutArrayRef<f64> out_y,
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error mvtpdf_batch(MatRef<f64> x, MatRef<f64> corr,
+                                 ArrayRef<f64> df, MutArrayRef<f64> out_y,
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error mnpdf_batch(MatRef<f64> x, MatRef<f64> p,
+                                MutArrayRef<f64> out_y,
+                                Allocator* alloc = nullptr);
+
+enum class CopulaFamily : u8 {
+    Gaussian = 0,
+    T = 1,
+    Clayton = 2,
+    Frank = 3,
+    Gumbel = 4,
+};
+
+[[nodiscard]] Error copula_pdf_batch(CopulaFamily fam, MatRef<f64> u,
+                                     ArrayRef<f64> param, f64 df,
+                                     MutArrayRef<f64> out_y,
+                                     Allocator* alloc = nullptr);
+[[nodiscard]] Error copula_cdf_batch(CopulaFamily fam, MatRef<f64> u,
+                                     ArrayRef<f64> param, f64 df,
+                                     usize max_evals, f64 tol,
+                                     MutArrayRef<f64> out_y,
+                                     Allocator* alloc = nullptr);
+
+[[nodiscard]] Error sample_discrete_indices(usize n, usize k, bool with_replacement,
+                                            ArrayRef<f64> weights, RngStreams rng,
+                                            MutArrayRef<i32> out_idx0,
+                                            Allocator* alloc = nullptr);
+[[nodiscard]] i64 combnk_count(usize n, usize k) noexcept;
+[[nodiscard]] Error combnk_matrix(ArrayRef<f64> items, usize k,
+                                  MutMatRef<f64> out_cm,
+                                  Allocator* alloc = nullptr);
+
+enum class CvPartitionKind : u8 {
+    Holdout = 0,
+    KFold = 1,
+    LeaveOut = 2,
+    Resubstitution = 3,
+};
+
+[[nodiscard]] Error cvpartition_assign(ArrayRef<i32> group_ids_0based,
+                                       usize n_groups, CvPartitionKind kind,
+                                       f64 param, RngStreams rng,
+                                       MutArrayRef<i32> out_fold_ids,
+                                       usize& out_num_test_sets,
+                                       Array<usize>& out_train_sizes,
+                                       Array<usize>& out_test_sizes,
+                                       Allocator* alloc = nullptr);
+[[nodiscard]] Error cvpartition_repartition(ArrayRef<i32> old_fold_ids,
+                                            CvPartitionKind kind,
+                                            usize num_test_sets, RngStreams rng,
+                                            MutArrayRef<i32> new_fold_ids,
+                                            Allocator* alloc = nullptr);
+void cvpartition_mask_1based(ArrayRef<i32> fold_ids, CvPartitionKind kind,
+                             bool is_test, i32 fold_1based,
+                             MutArrayRef<u8> out_mask) noexcept;
+[[nodiscard]] Error bootci_interval(i32 kind, ArrayRef<f64> boot_vals,
+                                    f64 theta_hat, ArrayRef<f64> jack_vals,
+                                    f64 alpha, f64& out_lo, f64& out_hi,
+                                    Allocator* alloc = nullptr);
+
+enum class LhsCriterion : u8 { None = 0, Maximin = 1, Correlation = 2 };
+
+[[nodiscard]] Error lhs_design(usize n, usize p, bool smooth,
+                               LhsCriterion criterion, usize iterations,
+                               RngStreams rng, MutMatRef<f64> out_cm,
+                               Allocator* alloc = nullptr);
+[[nodiscard]] Error lhs_norm(MatRef<f64> mvn_samples, ArrayRef<f64> mu,
+                             MatRef<f64> sigma, bool smooth, RngStreams rng,
+                             MutMatRef<f64> out_cm, Allocator* alloc = nullptr);
+
+// ============================================================================
+// ADF Test, Nonlinear/Linear Regression, MLE & Descriptive/Cluster Kernels
+// ============================================================================
+
+struct AdfTestResult {
+    bool h = false;
+    f64 p = 1.0;
+    f64 stat = 0.0;
+    f64 cval = 0.0;
+};
+
+[[nodiscard]] Result<AdfTestResult> adftest_1d(ArrayRef<f64> y_raw, i32 model,
+                                               usize lags, f64 alpha,
+                                               Allocator* alloc = nullptr);
+
+[[nodiscard]] Error nlinfit_lm(
+    ArrayRef<f64> y, ArrayRef<f64> beta0,
+    FunctionRef<void(ArrayRef<f64>, MutArrayRef<f64>)> eval_model,
+    MutArrayRef<f64> out_beta, MutArrayRef<f64> out_resid,
+    MutMatRef<f64> out_j, MutMatRef<f64> out_covb, f64& out_mse,
+    Allocator* alloc = nullptr);
+[[nodiscard]] Error nlparci_compute(ArrayRef<f64> beta, ArrayRef<f64> resid,
+                                    MatRef<f64> j_or_cov, bool is_cov,
+                                    f64 alpha, MutMatRef<f64> out_ci,
+                                    Allocator* alloc = nullptr);
+[[nodiscard]] Error nlpredci_delta(MatRef<f64> j_fit, MatRef<f64> j_query,
+                                   ArrayRef<f64> resid, f64 alpha,
+                                   MutArrayRef<f64> out_delta,
+                                   Allocator* alloc = nullptr);
+
+struct FitLmOut {
+    Array<f64> beta;
+    Array<f64> se;
+    Array<f64> tstat;
+    Array<f64> pval;
+    Array<f64> fitted;
+    Array<f64> resid;
+    f64 mse = 0.0;
+    f64 dfe = 0.0;
+    f64 r2_ord = 0.0;
+    f64 r2_adj = 0.0;
+
+    FitLmOut() noexcept = default;
+    explicit FitLmOut(Allocator* a) noexcept
+        : beta(a), se(a), tstat(a), pval(a), fitted(a), resid(a) {}
+};
+
+[[nodiscard]] Result<FitLmOut> fitlm_ols(MatRef<f64> x_no_intercept,
+                                         ArrayRef<f64> y,
+                                         Allocator* alloc = nullptr);
+void predict_linear_batch(MatRef<f64> x, ArrayRef<f64> beta_with_intercept,
+                          MutArrayRef<f64> out_y) noexcept;
+
+[[nodiscard]] Error mle_nelder_mead(ArrayRef<f64> p0, ArrayRef<f64> lb,
+                                    ArrayRef<f64> ub,
+                                    FunctionRef<f64(ArrayRef<f64>)> eval_nll,
+                                    f64 alpha, MutArrayRef<f64> out_phat,
+                                    MutMatRef<f64> out_pci, bool compute_ci,
+                                    Allocator* alloc = nullptr);
+
+[[nodiscard]] f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag,
+                                      bool omit_nan) noexcept;
+[[nodiscard]] c64 complex_median_1d(ArrayRef<c64> slice,
+                                    Allocator* alloc = nullptr) noexcept;
+[[nodiscard]] Error quantile_1d(ArrayRef<f64> slice, ArrayRef<f64> probs,
+                                i32 method, MutArrayRef<f64> out_q,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] Error mode_1d(ArrayRef<f64> slice, f64& out_val, f64& out_freq,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y,
+                                         bool same_xy, ArrayRef<f64> weights,
+                                         i32 kind, i32 rows_mode,
+                                         MutMatRef<f64> out_r,
+                                         MutMatRef<f64> out_p = {},
+                                         i32 tail = 0,
+                                         Allocator* alloc = nullptr);
+[[nodiscard]] Error autocorr_1d(ArrayRef<f64> y, usize k_lags,
+                                MutArrayRef<f64> out_acf,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] Error crosscorr_1d(ArrayRef<f64> y1, ArrayRef<f64> y2,
+                                 usize k_lags, MutArrayRef<f64> out_ccf,
+                                 Allocator* alloc = nullptr);
+[[nodiscard]] Error parcorr_1d(ArrayRef<f64> y, usize k_lags,
+                               MutArrayRef<f64> out_pacf,
+                               Allocator* alloc = nullptr);
+[[nodiscard]] f64 moments_skewness_1d(ArrayRef<f64> slice, i32 norm_flag,
+                                      Allocator* alloc = nullptr);
+[[nodiscard]] f64 moments_kurtosis_1d(ArrayRef<f64> slice, i32 norm_flag,
+                                      Allocator* alloc = nullptr);
+[[nodiscard]] Error normalize_1d(ArrayRef<f64> src, i32 method, f64 param1,
+                                 f64 param2, MutArrayRef<f64> dst, f64& out_c,
+                                 f64& out_s, Allocator* alloc = nullptr);
+[[nodiscard]] Error rmse_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w,
+                            bool omit_nan, f64& out_err) noexcept;
+[[nodiscard]] Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w,
+                            bool omit_nan, bool omit_zero,
+                            f64& out_err) noexcept;
+[[nodiscard]] Error nan_cov_matrix(MatRef<f64> x, i32 norm_flag,
+                                   MutMatRef<f64> out_cov,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] Error kruskal_group_stats(
+    ArrayRef<f64> y, ArrayRef<f64> g, MutArrayRef<f64> out_gnames,
+    MutArrayRef<usize> out_counts, MutArrayRef<f64> out_mean_ranks,
+    usize& out_k, f64& out_sumt, Allocator* alloc = nullptr);
+void dummyvar_from_indices(ArrayRef<i32> group_1based, usize k_cols,
+                           MutMatRef<f64> out_cm) noexcept;
+[[nodiscard]] Error filter_nan_rows(ArrayRef<f64> y, MatRef<f64> x,
+                                    Array<f64>& out_y, Array<f64>& out_x,
+                                    Allocator* alloc = nullptr);
+[[nodiscard]] Error kmeans_pp_init(MatRef<f64> x_row_major, i32 k,
+                                   RngStreams rng,
+                                   MutArrayRef<f64> out_centers_row_major,
+                                   Allocator* alloc = nullptr);
+
+// ── Remaining drivers & helpers eliminating adapter loops ─────────────────────
+[[nodiscard]] Error anova1_from_arrays(
+    ArrayRef<f64> y, ArrayRef<f64> g, Anova1Result& out_res,
+    Array<f64>* out_gnames = nullptr, Array<f64>* out_counts = nullptr,
+    Array<f64>* out_means = nullptr, f64* out_s_pooled = nullptr,
+    Allocator* alloc = nullptr);
+
+struct Anova2RepResult {
+    f64 p_cols = 0.0;
+    f64 p_rows = 0.0;
+    f64 p_inter = 0.0;
+    f64 f_cols = 0.0;
+    f64 f_rows = 0.0;
+    f64 f_inter = 0.0;
+    f64 df_cols = 0.0;
+    f64 df_rows = 0.0;
+    f64 df_inter = 0.0;
+    f64 df_err = 0.0;
+    f64 ss_cols = 0.0;
+    f64 ss_rows = 0.0;
+    f64 ss_inter = 0.0;
+    f64 ss_err = 0.0;
+};
+
+[[nodiscard]] Error anova2_replicated_compute(
+    MatRef<f64> y, usize reps, Anova2RepResult& out_res,
+    Array<f64>* out_row_means = nullptr, Array<f64>* out_col_means = nullptr,
+    Allocator* alloc = nullptr);
+
+void stack_cols_with_group(MatRef<f64> x, MutArrayRef<f64> out_y,
+                           MutArrayRef<f64> out_g) noexcept;
+
+void prepend_ones_col(MatRef<f64> x, MutArrayRef<f64> out_x_aug) noexcept;
+
+[[nodiscard]] Error chi2gof_auto_bin_and_test(
+    ArrayRef<f64> x, ArrayRef<f64> edges_in, bool has_edges,
+    ArrayRef<f64> ctrs_in, bool has_ctrs, i32 nbins, f64 emin,
+    Array<f64>& out_O, Array<f64>& out_E, Array<f64>& out_edges,
+    f64& out_chi2, f64& out_mean, f64& out_sd, Allocator* alloc = nullptr);
+
+void chi2gof_default_edges(f64 x0, f64 xK, usize k_bins,
+                           MutArrayRef<f64> out_edges) noexcept;
+
+[[nodiscard]] f64 digamma_f64(f64 z) noexcept;
+
+void fill_fd_avar2(f64* p, f64 p0, f64 p1, f64 nL,
+                   FunctionRef<f64(f64, f64)> eval_nL) noexcept;
+
+void fill_fd_avar3(f64* p, f64 p0, f64 p1, f64 p2, f64 nL,
+                   FunctionRef<f64(f64, f64, f64)> eval_nL) noexcept;
+
+void normlike_fisher_avar(f64 mu, f64 sigma, ArrayRef<f64> x,
+                          ArrayRef<f64> cens, ArrayRef<f64> freq,
+                          f64* out_avar_2x2) noexcept;
+
+[[nodiscard]] Error runstest_ud_signs(ArrayRef<f64> x, Array<f64>& out_signs,
+                                      Allocator* alloc = nullptr);
+
+[[nodiscard]] Error mode_ties_1d(ArrayRef<f64> x, usize stride, usize n,
+                                 Array<f64>& out_tied,
+                                 Allocator* alloc = nullptr);
+
+void doubles_to_i32s(ArrayRef<f64> src, MutArrayRef<i32> dst) noexcept;
+
+[[nodiscard]] Error sorted_unique_finite(ArrayRef<f64> x, Array<f64>& out_uniq,
+                                         Allocator* alloc = nullptr);
+
+[[nodiscard]] Error grpstats_matrix(MatRef<f64> x, ArrayRef<f64> g,
+                                    ArrayRef<i32> agg_codes,
+                                    Array<Array<f64>>& out_mats,
+                                    Allocator* alloc = nullptr);
+
+[[nodiscard]] Error bootstrp_run(
+    RngStreams rng, ArrayRef<f64> x, usize rows, usize cols, usize nboot,
+    FunctionRef<bool(ArrayRef<f64>, usize, usize, Array<f64>&)> eval_fn,
+    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc = nullptr);
+
+[[nodiscard]] Error jackknife_run(
+    ArrayRef<f64> x, usize rows, usize cols,
+    FunctionRef<bool(ArrayRef<f64>, usize, usize, Array<f64>&)> eval_fn,
+    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc = nullptr);
+
+[[nodiscard]] Error crossval_run(
+    ArrayRef<f64> x, usize rows, usize xcols, ArrayRef<f64> y, usize ycols,
+    usize k_folds,
+    FunctionRef<f64(ArrayRef<f64>, usize, ArrayRef<f64>,
+                    ArrayRef<f64>, usize, ArrayRef<f64>)> eval_fn,
+    f64& out_mean_loss, Allocator* alloc = nullptr);
+
+[[nodiscard]] Error fillmissing_knn_run(
+    ArrayRef<f64> in_re, ArrayRef<f64> in_im, bool is_complex,
+    usize rows, usize cols, bool along2, usize k_nn, i32 dist_mode,
+    FunctionRef<f64(ArrayRef<f64>, ArrayRef<f64>, ArrayRef<u8>)> custom_dist,
+    MutArrayRef<f64> out_re, MutArrayRef<f64> out_im,
+    ArrayRef<u8> miss_in, MutArrayRef<u8> out_filled,
+    Allocator* alloc = nullptr);
+
+[[nodiscard]] Error fillmissing_series_run(
+    ArrayRef<f64> in_re, ArrayRef<f64> in_im, bool is_complex,
+    usize rows, usize cols, bool along2, ArrayRef<u8> miss_in,
+    i32 method_code, ArrayRef<f64> const_re, ArrayRef<f64> const_im,
+    i32 end_mode, ArrayRef<f64> end_re, ArrayRef<f64> end_im,
+    ArrayRef<f64> sample_pts, f64 max_gap, i64 hb, i64 hf,
+    f64 hb_span, f64 hf_span, bool win_two_elem, bool fn_two_elem,
+    f64 fn_a, f64 fn_b,
+    FunctionRef<bool(ArrayRef<f64>, ArrayRef<f64>, ArrayRef<f64>,
+                     ArrayRef<f64>, Array<f64>&, Array<f64>&)> custom_fill,
+    FunctionRef<bool(i32, ArrayRef<f64>, ArrayRef<f64>,
+                     ArrayRef<f64>, Array<f64>&)> shape_interp,
+    MutArrayRef<f64> out_re, MutArrayRef<f64> out_im,
+    MutArrayRef<u8> out_filled, Allocator* alloc = nullptr);
 
 } // namespace stem::stats

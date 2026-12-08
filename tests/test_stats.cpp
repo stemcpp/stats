@@ -1577,6 +1577,122 @@ void test_kde_ecdf_kendall_detrend_outliers() {
     check_near(r_pc[0], 1.0, 1e-12, "partialcorr_xyz exact residual corr = 1");
 }
 
+static void test_stage5b_kernels_and_drivers() {
+    using namespace keel;
+    namespace st = stem::stats;
+
+    // 1. Moving window & spline helpers
+    const f64 mv_src[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+    f64 mv_dst[5]{};
+    check(st::moving_1d(mv_src, st::MovingOp::Mean, i64{1}, i64{1},
+                        st::MovingEndpoint::Shrink, 0.0, false, i32{0}, mv_dst).is_ok(),
+          "moving_1d mean ok");
+    check_near(mv_dst[0], 1.5, 1e-12, "moving_1d mean[0]");
+    check_near(mv_dst[2], 3.0, 1e-12, "moving_1d mean[2]");
+    check(st::is_strictly_increasing(mv_src), "is_strictly_increasing true");
+
+    // 2. Resampling & combinatorics & RNG
+    keel::u64 rng_state = keel::u64{0x123456789abcdef0ULL};
+    auto gen_u32 = [&rng_state]() -> keel::u32 {
+        rng_state ^= rng_state >> 12;
+        rng_state ^= rng_state << 25;
+        rng_state ^= rng_state >> 27;
+        return keel::as<keel::u32>((rng_state * keel::u64{0x2545F4914F6CDD1DULL}) >> 32);
+    };
+    st::RngStreams rng{};
+    rng.next_u32 = gen_u32;
+    const i64 c52 = st::combnk_count(usize{5}, usize{2});
+    check(c52 == i64{10}, "combnk_count(5,2)==10");
+    const f64 comb_vals[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+    f64 comb_out[20]{};
+    check(st::combnk_matrix(comb_vals, usize{2}, keel::MutMatRef<f64>(comb_out, usize{10}, usize{2})).is_ok(),
+          "combnk_matrix ok");
+
+    f64 lhs_out[20]{};
+    check(st::lhs_design(usize{10}, usize{2}, true, st::LhsCriterion::None, usize{1}, rng,
+                         keel::MutMatRef<f64>(lhs_out, usize{10}, usize{2})).is_ok(),
+          "lhs_design ok");
+    check(lhs_out[0] >= 0.0 && lhs_out[0] <= 1.0, "lhs_design in [0,1]");
+
+    // 3. Fitlm OLS & ADF & Quantile/Mode/Moments/ErrorMetrics
+    const f64 lx[4] = {1.0, 2.0, 3.0, 4.0};
+    const f64 ly[4] = {3.0, 5.0, 7.0, 9.0};
+    auto lm_res = st::fitlm_ols(keel::MatRef<f64>(lx, usize{4}, usize{1}), ly);
+    check(lm_res.is_ok(), "fitlm_ols ok");
+    check_near(lm_res->beta[0], 1.0, 1e-10, "fitlm_ols intercept");
+    check_near(lm_res->beta[1], 2.0, 1e-10, "fitlm_ols slope");
+
+    const f64 q_probs[1] = {0.5};
+    f64 q_out[1]{};
+    check(st::quantile_1d(mv_src, q_probs, i32{0}, q_out).is_ok(), "quantile_1d ok");
+    check_near(q_out[0], 3.0, 1e-12, "quantile_1d median");
+    f64 rmse_val = 0.0;
+    check(st::rmse_1d(mv_src, mv_src, {}, true, rmse_val).is_ok(), "rmse_1d ok");
+    check_near(rmse_val, 0.0, 1e-12, "rmse_1d exact zero");
+
+    // 4. Drivers: anova1_from_arrays, anova2_replicated_compute, bootstrp_run, jackknife_run, crossval_run
+    const f64 ay[6] = {1.0, 2.0, 3.0, 10.0, 11.0, 12.0};
+    const f64 ag[6] = {1.0, 1.0, 1.0, 2.0, 2.0, 2.0};
+    st::Anova1Result a1r{};
+    keel::Array<f64> gn, gc, gm;
+    f64 sp = 0.0;
+    check(st::anova1_from_arrays(ay, ag, a1r, &gn, &gc, &gm, &sp).is_ok(), "anova1_from_arrays ok");
+    check(gn.size() == usize{2} && gm[0] < gm[1], "anova1_from_arrays means");
+
+    const f64 a2y[16] = {1.0, 2.0, 3.0, 4.0, 2.0, 3.0, 4.0, 5.0,
+                         5.0, 6.0, 7.0, 8.0, 6.0, 7.0, 8.0, 9.0};
+    st::Anova2RepResult a2r{};
+    check(st::anova2_replicated_compute(keel::MatRef<f64>(a2y, usize{4}, usize{4}), usize{2}, a2r).is_ok(),
+          "anova2_replicated_compute ok");
+    check(a2r.df_inter == 3.0, "anova2_replicated_compute df_inter");
+
+    keel::Array<f64> bs_out;
+    usize bs_k = usize{0};
+    const f64 bx[4] = {1.0, 2.0, 3.0, 4.0};
+    check(st::bootstrp_run(
+              rng, bx, usize{4}, usize{1}, usize{5},
+              [](keel::ArrayRef<f64> s, usize nr, usize, keel::Array<f64>& out) -> bool {
+                  f64 sum = 0.0;
+                  for (usize i = 0; i < nr; ++i) sum += s[i];
+                  out.push_back(sum / keel::as<f64>(nr));
+                  return true;
+              },
+              bs_out, bs_k)
+              .is_ok(),
+          "bootstrp_run ok");
+    check(bs_k == usize{1} && bs_out.size() == usize{5}, "bootstrp_run shape");
+
+    keel::Array<f64> jk_out;
+    usize jk_k = usize{0};
+    check(st::jackknife_run(
+              bx, usize{4}, usize{1},
+              [](keel::ArrayRef<f64> s, usize nr, usize, keel::Array<f64>& out) -> bool {
+                  f64 sum = 0.0;
+                  for (usize i = 0; i < nr; ++i) sum += s[i];
+                  out.push_back(sum / keel::as<f64>(nr));
+                  return true;
+              },
+              jk_out, jk_k)
+              .is_ok(),
+          "jackknife_run ok");
+    check(jk_k == usize{1} && jk_out.size() == usize{4}, "jackknife_run shape");
+
+    // 5. fillmissing_knn_run + fillmissing_series_run
+    const f64 nanv = keel::Limits<f64>::quiet_nan();
+    const f64 fm_in[6] = {1.0, nanv, 3.0, 1.0, 2.0, 3.0};
+    f64 fm_out[6]{};
+    keel::u8 fm_miss[6] = {u8{0}, u8{1}, u8{0}, u8{0}, u8{0}, u8{0}};
+    keel::u8 fm_filled[6]{};
+    check(st::fillmissing_series_run(
+              fm_in, {}, false, usize{3}, usize{2}, false, fm_miss, i32{5},
+              {}, {}, i32{0}, {}, {}, {}, keel::Limits<f64>::infinity(),
+              i64{0}, i64{0}, 0.0, 0.0, false, false, 0.0, 0.0, {}, {},
+              fm_out, {}, fm_filled).is_ok(),
+          "fillmissing_series_run ok");
+    check_near(fm_out[1], 2.0, 1e-12, "fillmissing_series_run interp");
+    check(fm_filled[1] == u8{1} && fm_filled[0] == u8{0}, "fillmissing_series_run mask");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1596,6 +1712,7 @@ int main(int argc, char** argv) {
     test_ranks_outliers_smoothing_qmc_kmeans();
     test_hardening_regressions();
     test_kde_ecdf_kendall_detrend_outliers();
+    test_stage5b_kernels_and_drivers();
     if (g_failures == 0) {
         keel::println("ALL stem::stats TESTS PASSED");
         return 0;
