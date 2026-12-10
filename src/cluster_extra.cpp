@@ -3,6 +3,7 @@
 #include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/math.h"
+#include "keel/random.h"
 
 using namespace keel;
 
@@ -629,6 +630,128 @@ f64 eval_mean_silhouette(MatRef<f64> x, ArrayRef<i32> labels_0based, i32 k, Allo
         if (is_finite(b) && denom > 0.0) total += (b - a) / denom;
     }
     return total / as<f64>(n);
+}
+
+Result<FcmResult> fcm(MatRef<f64> data, usize cluster_n, const FcmOptions& opts, RngStreams rng,
+                      Allocator* alloc) {
+    const usize data_n = data.rows();
+    const usize dim = data.cols();
+    if (data_n == 0u || dim == 0u || cluster_n == 0u || !(opts.expo > 1.0) ||
+        !is_finite(opts.expo) || opts.max_iter <= 0 || !(opts.min_impro >= 0.0) ||
+        !is_finite(opts.min_impro) || mul_overflows(cluster_n, dim) ||
+        mul_overflows(cluster_n, data_n)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    Allocator* const out_alloc = alloc ? alloc : default_allocator();
+    ArenaTemp scratch = get_scratch(out_alloc);
+    Allocator* const sa = scratch.allocator();
+
+    FcmResult res(out_alloc);
+    res.cluster_n = cluster_n;
+    res.data_n = data_n;
+    res.dim = dim;
+    res.centers.resize(cluster_n * dim, 0.0);
+    res.u.resize(cluster_n * data_n, 0.0);
+    res.obj_fcn.reserve(as<usize>(opts.max_iter));
+
+    random::Xoshiro256PlusPlus fallback_rng(0x9e3779b97f4a7c15ULL);
+    auto next_u = [&]() noexcept -> f64 {
+        if (rng.next_uniform) return rng.next_uniform();
+        if (rng.next_u32) {
+            const u64 hi = as<u64>(rng.next_u32());
+            const u64 lo = as<u64>(rng.next_u32());
+            return as<f64>(((hi << 32) | lo) >> 11) * (1.0 / 9007199254740992.0);
+        }
+        return random::uniform_f64(fallback_rng);
+    };
+
+    for (usize n = 0u; n < data_n; ++n) {
+        f64 col_sum = 0.0;
+        for (usize k = 0u; k < cluster_n; ++k) {
+            const f64 v = max(0.0, next_u());
+            res.u[k + n * cluster_n] = v;
+            col_sum += v;
+        }
+        if (col_sum > 0.0 && is_finite(col_sum)) {
+            const f64 inv = 1.0 / col_sum;
+            for (usize k = 0u; k < cluster_n; ++k) {
+                res.u[k + n * cluster_n] *= inv;
+            }
+        } else {
+            const f64 eq = 1.0 / as<f64>(cluster_n);
+            for (usize k = 0u; k < cluster_n; ++k) {
+                res.u[k + n * cluster_n] = eq;
+            }
+        }
+    }
+
+    Array<f64> mf(cluster_n * data_n, 0.0, sa);
+    Array<f64> dist(cluster_n * data_n, 0.0, sa);
+    const f64 power_exp = -2.0 / (opts.expo - 1.0);
+
+    for (i32 iter = 0; iter < opts.max_iter; ++iter) {
+        for (usize idx = 0u; idx < cluster_n * data_n; ++idx) {
+            mf[idx] = keel::pow(res.u[idx], opts.expo);
+        }
+
+        for (usize k = 0u; k < cluster_n; ++k) {
+            f64 mf_sum = 0.0;
+            for (usize n = 0u; n < data_n; ++n) {
+                mf_sum += mf[k + n * cluster_n];
+            }
+            for (usize d = 0u; d < dim; ++d) {
+                f64 num = 0.0;
+                for (usize n = 0u; n < data_n; ++n) {
+                    num += mf[k + n * cluster_n] * data(n, d);
+                }
+                res.centers[k + d * cluster_n] = (mf_sum > 0.0) ? (num / mf_sum) : 0.0;
+            }
+        }
+
+        f64 obj = 0.0;
+        for (usize n = 0u; n < data_n; ++n) {
+            for (usize k = 0u; k < cluster_n; ++k) {
+                f64 sq = 0.0;
+                for (usize d = 0u; d < dim; ++d) {
+                    const f64 diff = data(n, d) - res.centers[k + d * cluster_n];
+                    sq += diff * diff;
+                }
+                const usize idx = k + n * cluster_n;
+                dist[idx] = keel::sqrt(sq);
+                obj += sq * mf[idx];
+            }
+        }
+        res.obj_fcn.push_back(obj);
+
+        for (usize n = 0u; n < data_n; ++n) {
+            f64 col_sum = 0.0;
+            for (usize k = 0u; k < cluster_n; ++k) {
+                const usize idx = k + n * cluster_n;
+                const f64 dk = max(dist[idx], 1e-12);
+                const f64 tmp = keel::pow(dk, power_exp);
+                res.u[idx] = tmp;
+                col_sum += tmp;
+            }
+            if (col_sum > 0.0 && is_finite(col_sum)) {
+                const f64 inv = 1.0 / col_sum;
+                for (usize k = 0u; k < cluster_n; ++k) {
+                    res.u[k + n * cluster_n] *= inv;
+                }
+            } else {
+                const f64 eq = 1.0 / as<f64>(cluster_n);
+                for (usize k = 0u; k < cluster_n; ++k) {
+                    res.u[k + n * cluster_n] = eq;
+                }
+            }
+        }
+
+        if (iter > 0 && keel::abs(res.obj_fcn[as<usize>(iter)] -
+                                  res.obj_fcn[as<usize>(iter - 1)]) < opts.min_impro) {
+            break;
+        }
+    }
+    return res;
 }
 
 } // namespace stem::stats

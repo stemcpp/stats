@@ -63,6 +63,7 @@ struct Moments {
 [[nodiscard]] f64 nct_pdf(f64 x, f64 nu, f64 delta) noexcept;
 [[nodiscard]] f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept;
 [[nodiscard]] f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept;
+[[nodiscard]] Moments nct_stat(f64 nu, f64 delta) noexcept;
 
 // Chi-squared(k), k >= 0 (k == 0 degenerate at 0)
 [[nodiscard]] f64 chi2_pdf(f64 x, f64 k) noexcept;
@@ -80,6 +81,7 @@ struct Moments {
 [[nodiscard]] f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept;
 [[nodiscard]] f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept;
 [[nodiscard]] f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept;
+[[nodiscard]] Moments ncf_stat(f64 nu1, f64 nu2, f64 delta) noexcept;
 
 // Gamma(shape = a, scale = b), a >= 0, b > 0
 [[nodiscard]] f64 gam_pdf(f64 x, f64 a, f64 b = 1.0) noexcept;
@@ -439,6 +441,9 @@ enum class GlmLink : u8 {
     Log,
     Reciprocal,
     Probit,
+    ComplLogLog,
+    LogLog,
+    Power,
 };
 
 struct GlmFitOut {
@@ -469,12 +474,44 @@ struct GlmFitOut {
     }
 };
 
+[[nodiscard]] f64 glm_link(f64 mu, GlmLink link, f64 power = 1.0) noexcept;
+[[nodiscard]] f64 glm_inv_link(f64 eta, GlmLink link, f64 power = 1.0) noexcept;
+[[nodiscard]] f64 glm_deta_dmu(f64 mu, GlmLink link, f64 power = 1.0) noexcept;
+[[nodiscard]] f64 glm_dmu_deta(f64 eta, GlmLink link, f64 power = 1.0) noexcept;
+
+/// Reconstruct symmetric `p x p` covariance matrix from `se` (`p`) and optional
+/// `coeffcorr` (`p x p` column-major, or `{}` for diagonal `se[j]^2`).
+[[nodiscard]] Error glm_covb_from_se(ArrayRef<f64> se, MatRef<f64> coeffcorr,
+                                     MutMatRef<f64> out_covb) noexcept;
+
+struct GlmValOptions {
+    bool has_constant = true;
+    bool simultaneous = false;
+    bool estdisp = true;
+    f64 confidence = 0.95;
+    f64 dfe = Limits<f64>::infinity();
+    f64 link_power = 1.0;
+    ArrayRef<f64> offset{};
+    ArrayRef<f64> binomial_size{};
+};
+
 [[nodiscard]] Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr,
                                        GlmLink link = GlmLink::Identity,
                                        Allocator* alloc = nullptr);
 
 [[nodiscard]] Error glmval(ArrayRef<f64> beta, MatRef<f64> x, GlmLink link,
                            MutArrayRef<f64> out_y) noexcept;
+
+[[nodiscard]] Error glmval(ArrayRef<f64> beta, MatRef<f64> x, GlmLink link,
+                           const GlmValOptions& opts, MatRef<f64> covb,
+                           MutArrayRef<f64> out_y, MutArrayRef<f64> out_dlo = {},
+                           MutArrayRef<f64> out_dhi = {}) noexcept;
+
+[[nodiscard]] Error glmval_custom(ArrayRef<f64> beta, MatRef<f64> x,
+                                  FunctionRef<f64(f64)> inv_link_fn,
+                                  const GlmValOptions& opts, MatRef<f64> covb,
+                                  MutArrayRef<f64> out_y, MutArrayRef<f64> out_dlo = {},
+                                  MutArrayRef<f64> out_dhi = {});
 
 // ============================================================================
 // PCA, Linear/Quadratic Discriminant Analysis & Nearest Correlation Matrix
@@ -1029,6 +1066,12 @@ struct TailBounds {
 };
 
 [[nodiscard]] f64 corr_pearson_pval(CorrTail tail, f64 r, usize n) noexcept;
+[[nodiscard]] TailBounds corr_pearson_ci(f64 r, usize n, f64 alpha = 0.05) noexcept;
+[[nodiscard]] Error corr_pearson_stats_matrix(MatRef<f64> r, MatRef<f64> pair_counts, usize n_obs,
+                                              f64 alpha, CorrTail tail, bool self_corr,
+                                              MutMatRef<f64> out_p = {},
+                                              MutMatRef<f64> out_rl = {},
+                                              MutMatRef<f64> out_ru = {}) noexcept;
 [[nodiscard]] Result<TailBounds> corr_kendall_exact_lu(f64 tau, usize n,
                                                        Allocator* alloc = nullptr);
 [[nodiscard]] f64 corr_kendall_normal_pval(CorrTail tail, f64 tau, usize n) noexcept;
@@ -1446,6 +1489,38 @@ enum class LhsCriterion : u8 { None = 0, Maximin = 1, Correlation = 2 };
 [[nodiscard]] Error lhs_norm(MatRef<f64> mvn_samples, ArrayRef<f64> mu,
                              MatRef<f64> sigma, bool smooth, RngStreams rng,
                              MutMatRef<f64> out_cm, Allocator* alloc = nullptr);
+
+struct FcmOptions {
+    f64 expo = 2.0;
+    i32 max_iter = 100;
+    f64 min_impro = 1e-5;
+};
+
+struct FcmResult {
+    Array<f64> centers; // cluster_n x dim column-major
+    Array<f64> u;       // cluster_n x data_n column-major
+    Array<f64> obj_fcn; // <= max_iter objective values
+    usize cluster_n = 0;
+    usize data_n = 0;
+    usize dim = 0;
+
+    FcmResult() noexcept = default;
+    explicit FcmResult(Allocator* alloc) noexcept
+        : centers(alloc), u(alloc), obj_fcn(alloc) {}
+
+    [[nodiscard]] MatRef<f64> centers_view() const noexcept KEEL_LIFETIMEBOUND {
+        return MatRef<f64>(centers.as_ref(), cluster_n, dim);
+    }
+
+    [[nodiscard]] MatRef<f64> u_view() const noexcept KEEL_LIFETIMEBOUND {
+        return MatRef<f64>(u.as_ref(), cluster_n, data_n);
+    }
+};
+
+/// Fuzzy C-Means clustering on `data_n x dim` column-major `data`.
+[[nodiscard]] Result<FcmResult> fcm(MatRef<f64> data, usize cluster_n,
+                                    const FcmOptions& opts = {}, RngStreams rng = {},
+                                    Allocator* alloc = nullptr);
 
 // ============================================================================
 // ADF Test, Nonlinear/Linear Regression, MLE & Descriptive/Cluster Kernels

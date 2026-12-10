@@ -222,6 +222,91 @@ f64 corr_pearson_pval(CorrTail tail, f64 r, usize n) noexcept {
     return keel::kNaN;
 }
 
+namespace {
+
+inline TailBounds corr_pearson_ci_with_zc(f64 r, usize n, f64 zc) noexcept {
+    if (is_nan(r) || is_nan(zc)) {
+        return {keel::kNaN, keel::kNaN};
+    }
+    if (keel::abs(r) >= 1.0) {
+        const f64 clamped = (r > 0.0) ? 1.0 : -1.0;
+        return {clamped, clamped};
+    }
+    if (n <= usize{3}) {
+        return {keel::kNaN, keel::kNaN};
+    }
+    const f64 z = keel::atanh(r);
+    const f64 se = 1.0 / keel::sqrt(as<f64>(n - usize{3}));
+    return {keel::tanh(z - zc * se), keel::tanh(z + zc * se)};
+}
+
+} // namespace
+
+TailBounds corr_pearson_ci(f64 r, usize n, f64 alpha) noexcept {
+    if (!(alpha > 0.0 && alpha < 1.0)) {
+        return {keel::kNaN, keel::kNaN};
+    }
+    const f64 zc = norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0);
+    return corr_pearson_ci_with_zc(r, n, zc);
+}
+
+Error corr_pearson_stats_matrix(MatRef<f64> r, MatRef<f64> pair_counts, usize n_obs, f64 alpha,
+                                CorrTail tail, bool self_corr, MutMatRef<f64> out_p,
+                                MutMatRef<f64> out_rl, MutMatRef<f64> out_ru) noexcept {
+    const usize p1 = r.rows();
+    const usize p2 = r.cols();
+    if (!pair_counts.empty() && (pair_counts.rows() != p1 || pair_counts.cols() != p2)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_p.empty() && (out_p.rows() != p1 || out_p.cols() != p2)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_rl.empty() && (out_rl.rows() != p1 || out_rl.cols() != p2)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_ru.empty() && (out_ru.rows() != p1 || out_ru.cols() != p2)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool want_p = !out_p.empty();
+    const bool want_rl = !out_rl.empty();
+    const bool want_ru = !out_ru.empty();
+    const bool want_ci = want_rl || want_ru;
+    if (want_ci && !(alpha > 0.0 && alpha < 1.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!want_p && !want_ci) {
+        return Error::ok();
+    }
+
+    const f64 zc = want_ci ? norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0) : 0.0;
+    const bool use_counts = !pair_counts.empty();
+    const bool diag_unit = self_corr && (p1 == p2);
+
+    for (usize j = 0; j < p2; ++j) {
+        for (usize i = 0; i < p1; ++i) {
+            const f64 rij = r(i, j);
+            usize nij = n_obs;
+            if (use_counts) {
+                const f64 c = pair_counts(i, j);
+                nij = (c > 0.0 && is_finite(c)) ? as<usize>(c) : usize{0};
+            }
+            if (want_p) {
+                if (diag_unit && i == j) {
+                    out_p(i, j) = is_nan(rij) ? keel::kNaN : 1.0;
+                } else {
+                    out_p(i, j) = corr_pearson_pval(tail, rij, nij);
+                }
+            }
+            if (want_ci) {
+                const TailBounds ci = corr_pearson_ci_with_zc(rij, nij, zc);
+                if (want_rl) out_rl(i, j) = ci.lower;
+                if (want_ru) out_ru(i, j) = ci.upper;
+            }
+        }
+    }
+    return Error::ok();
+}
+
 Result<TailBounds> corr_kendall_exact_lu(f64 tau, usize n, Allocator* alloc) {
     if (n < 2 || !is_finite(tau)) {
         return Error{ErrorCode::InvalidArgument};

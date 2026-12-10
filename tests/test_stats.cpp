@@ -2232,6 +2232,300 @@ void test_group_accum_and_setops() {
     }
 }
 
+void test_wave5_2_extracts() {
+    using namespace keel;
+    namespace st = stem::stats;
+
+    // 1. Noncentral t and F moments (nct_stat, ncf_stat)
+    {
+        const auto s1 = st::nct_stat(10.0, 2.0);
+        check_near(s1.mean, 2.1674446159, 1e-9, "nct_stat(10, 2) mean");
+        check_near(s1.var, 1.5521838371, 1e-9, "nct_stat(10, 2) var");
+
+        const auto s2 = st::nct_stat(5.0, 1.5);
+        check_near(s2.mean, 1.7841241162, 1e-9, "nct_stat(5, 1.5) mean");
+        check_near(s2.var, 2.2335678048, 1e-9, "nct_stat(5, 1.5) var");
+
+        const auto s_nu1 = st::nct_stat(1.0, 1.0);
+        check(is_nan(s_nu1.mean) && is_nan(s_nu1.var), "nct_stat nu=1 -> NaN");
+
+        const auto s_nu15 = st::nct_stat(1.5, 1.0);
+        check(!is_nan(s_nu15.mean) && is_nan(s_nu15.var), "nct_stat nu=1.5 -> mean finite, var NaN");
+
+        const auto s_nu2 = st::nct_stat(2.0, 1.0);
+        check_near(s_nu2.mean, keel::sqrt(keel::kPi), 1e-12, "nct_stat nu=2 mean");
+        check(is_nan(s_nu2.var), "nct_stat nu=2 var NaN");
+
+        const auto s_inf = st::nct_stat(Limits<f64>::infinity(), 2.5);
+        check_near(s_inf.mean, 2.5, 1e-15, "nct_stat inf mean");
+        check_near(s_inf.var, 1.0, 1e-15, "nct_stat inf var");
+
+        const auto s_huge = st::nct_stat(1e9, 2.5);
+        check_near(s_huge.mean, 2.5 * (1.0 + 0.75e-9), 1e-12, "nct_stat huge nu mean");
+        check_near(s_huge.var, 1.0 + 2e-9 + 2.5 * 2.5 * 0.5e-9, 1e-12, "nct_stat huge nu var");
+
+        const auto s_zero = st::nct_stat(5.0, 0.0);
+        const auto t5 = st::t_stat(5.0);
+        check_near(s_zero.mean, t5.mean, 1e-15, "nct_stat delta=0 mean");
+        check_near(s_zero.var, t5.var, 1e-15, "nct_stat delta=0 var");
+
+        const auto s_bad = st::nct_stat(-1.0, 1.0);
+        check(is_nan(s_bad.mean) && is_nan(s_bad.var), "nct_stat bad nu -> NaN");
+
+        const auto f1 = st::ncf_stat(5.0, 10.0, 3.0);
+        check_near(f1.mean, 2.0, 1e-12, "ncf_stat(5, 10, 3) mean");
+        check_near(f1.var, 3.1666666667, 1e-9, "ncf_stat(5, 10, 3) var");
+
+        const auto f2 = st::ncf_stat(8.0, 20.0, 2.0);
+        check_near(f2.mean, 1.3888888889, 1e-9, "ncf_stat(8, 20, 2) mean");
+        check_near(f2.var, 0.7619598765, 1e-9, "ncf_stat(8, 20, 2) var");
+
+        const auto f0 = st::ncf_stat(5.0, 10.0, 0.0);
+        const auto fc = st::f_stat(5.0, 10.0);
+        check_near(f0.mean, fc.mean, 1e-12, "ncf_stat delta=0 mean");
+        check_near(f0.var, fc.var, 1e-12, "ncf_stat delta=0 var");
+
+        const auto f_nu2_2 = st::ncf_stat(5.0, 2.0, 3.0);
+        check(is_nan(f_nu2_2.mean) && is_nan(f_nu2_2.var), "ncf_stat nu2=2 -> NaN");
+
+        const auto f_nu2_4 = st::ncf_stat(5.0, 4.0, 3.0);
+        check_near(f_nu2_4.mean, 3.2, 1e-12, "ncf_stat nu2=4 mean");
+        check(is_nan(f_nu2_4.var), "ncf_stat nu2=4 var NaN");
+
+        const auto f_inf2 = st::ncf_stat(5.0, Limits<f64>::infinity(), 3.0);
+        check_near(f_inf2.mean, 1.6, 1e-12, "ncf_stat nu2=inf mean");
+        check_near(f_inf2.var, 0.88, 1e-12, "ncf_stat nu2=inf var");
+
+        const auto f_bad = st::ncf_stat(5.0, 10.0, -1.0);
+        check(is_nan(f_bad.mean) && is_nan(f_bad.var), "ncf_stat neg delta -> NaN");
+    }
+
+    // 2. Correlation p-value, Fisher-z CI, and matrix helper
+    {
+        const f64 r_val = 5.0 / 6.0; // corr([1 2 4 3 5 7 6 8], [2 1 3 5 4 6 8 7])
+        const auto ci95 = st::corr_pearson_ci(r_val, usize{8}, 0.05);
+        check_near(ci95.lower, 0.3116980572, 1e-9, "corr_pearson_ci 95 lo");
+        check_near(ci95.upper, 0.9689892089, 1e-9, "corr_pearson_ci 95 hi");
+
+        const auto ci90 = st::corr_pearson_ci(r_val, usize{8}, 0.10);
+        check_near(ci90.lower, 0.4328079594, 1e-9, "corr_pearson_ci 90 lo");
+        check_near(ci90.upper, 0.9590994664, 1e-9, "corr_pearson_ci 90 hi");
+
+        const auto ci_one = st::corr_pearson_ci(1.0, usize{2}, 0.05);
+        check_near(ci_one.lower, 1.0, 1e-15, "corr_pearson_ci r=1 lo");
+        check_near(ci_one.upper, 1.0, 1e-15, "corr_pearson_ci r=1 hi");
+
+        const auto ci_neg = st::corr_pearson_ci(-1.0, usize{2}, 0.05);
+        check_near(ci_neg.lower, -1.0, 1e-15, "corr_pearson_ci r=-1 lo");
+        check_near(ci_neg.upper, -1.0, 1e-15, "corr_pearson_ci r=-1 hi");
+
+        const auto ci_n3 = st::corr_pearson_ci(0.5, usize{3}, 0.05);
+        check(is_nan(ci_n3.lower) && is_nan(ci_n3.upper), "corr_pearson_ci n<=3 -> NaN");
+
+        const auto ci_nan = st::corr_pearson_ci(Limits<f64>::quiet_nan(), usize{10}, 0.05);
+        check(is_nan(ci_nan.lower) && is_nan(ci_nan.upper), "corr_pearson_ci NaN -> NaN");
+
+        // Tails on corr_pearson_pval
+        const f64 p_both = st::corr_pearson_pval(st::CorrTail::Both, 0.5, usize{10});
+        const f64 p_right = st::corr_pearson_pval(st::CorrTail::Right, 0.5, usize{10});
+        const f64 p_left = st::corr_pearson_pval(st::CorrTail::Left, 0.5, usize{10});
+        check_near(p_both, 2.0 * p_right, 1e-12, "corr_pearson_pval both == 2*right");
+        check_near(p_right + p_left, 1.0, 1e-12, "corr_pearson_pval right + left == 1");
+        check(is_nan(st::corr_pearson_pval(st::CorrTail::Both, 0.5, usize{2})),
+              "corr_pearson_pval n<=2 -> NaN");
+
+        // Matrix form with pairwise counts
+        const f64 r_mat[4] = {1.0, 0.8344971792454872, 0.8344971792454872, 1.0};
+        const f64 cnt_mat[4] = {5.0, 4.0, 4.0, 5.0};
+        f64 p_mat[4]{}, rl_mat[4]{}, ru_mat[4]{};
+        check(st::corr_pearson_stats_matrix(
+                  MatRef<f64>(r_mat, usize{2}, usize{2}),
+                  MatRef<f64>(cnt_mat, usize{2}, usize{2}), usize{0}, 0.05, st::CorrTail::Both,
+                  true, MutMatRef<f64>(p_mat, usize{2}, usize{2}),
+                  MutMatRef<f64>(rl_mat, usize{2}, usize{2}),
+                  MutMatRef<f64>(ru_mat, usize{2}, usize{2}))
+                  .is_ok(),
+              "corr_pearson_stats_matrix ok");
+        check_near(p_mat[0], 1.0, 1e-15, "corr_pearson_stats_matrix diag p=1");
+        check_near(p_mat[1], 0.1655028207545126, 1e-12, "corr_pearson_stats_matrix p");
+        check_near(rl_mat[1], -0.6394219353328874, 1e-12, "corr_pearson_stats_matrix rl");
+        check_near(ru_mat[1], 0.9964261319726321, 1e-12, "corr_pearson_stats_matrix ru");
+        check_near(rl_mat[0], 1.0, 1e-15, "corr_pearson_stats_matrix diag rl=1");
+    }
+
+    // 3. GLM links & glmval with CI / options / custom link
+    {
+        const st::GlmLink links[7] = {st::GlmLink::Identity,  st::GlmLink::Logit,
+                                      st::GlmLink::Log,       st::GlmLink::Reciprocal,
+                                      st::GlmLink::Probit,    st::GlmLink::ComplLogLog,
+                                      st::GlmLink::LogLog};
+        const f64 mu = 0.35;
+        for (usize i = 0; i < 7; ++i) {
+            const f64 eta = st::glm_link(mu, links[i]);
+            const f64 rt = st::glm_inv_link(eta, links[i]);
+            check_near(rt, mu, 1e-12, "glm_link roundtrip");
+            const f64 d1 = st::glm_deta_dmu(mu, links[i]);
+            const f64 d2 = st::glm_dmu_deta(eta, links[i]);
+            check_near(d1 * d2, 1.0, 1e-11, "glm_deta_dmu * glm_dmu_deta == 1");
+        }
+        // Power link (p=2, p=0 -> log, p=-0.5)
+        check_near(st::glm_inv_link(st::glm_link(0.6, st::GlmLink::Power, 2.0), st::GlmLink::Power, 2.0),
+                   0.6, 1e-12, "power=2 roundtrip");
+        check_near(st::glm_inv_link(st::glm_link(0.6, st::GlmLink::Power, 0.0), st::GlmLink::Power, 0.0),
+                   0.6, 1e-12, "power=0 roundtrip");
+        check_near(st::glm_deta_dmu(2.0, st::GlmLink::Power, -0.5) *
+                       st::glm_dmu_deta(st::glm_link(2.0, st::GlmLink::Power, -0.5),
+                                        st::GlmLink::Power, -0.5),
+                   1.0, 1e-12, "power=-0.5 deriv inverse");
+
+        // glmval exact logit predictions
+        const f64 b_log[2] = {1.0, 2.0};
+        const f64 x_log[3] = {1.0, 2.0, 3.0};
+        f64 yhat_log[3]{};
+        check(st::glmval(b_log, MatRef<f64>(x_log, usize{3}, usize{1}), st::GlmLink::Logit,
+                         yhat_log)
+                  .is_ok(),
+              "glmval logit ok");
+        check_near(yhat_log[0], 0.95257412682243336, 1e-12, "glmval logit row 0");
+        check_near(yhat_log[2], 0.9990889488055994, 1e-12, "glmval logit row 2");
+
+        // glmval scalar beta broadcast: beta=[2], X=[1 2 3] (1x3), has_constant=true -> [2 2 4 6]
+        const f64 b_scal[1] = {2.0};
+        const f64 x_row[3] = {1.0, 2.0, 3.0};
+        f64 y_scal[4]{};
+        st::GlmValOptions opt_scal;
+        check(st::glmval(b_scal, MatRef<f64>(x_row, usize{1}, usize{3}), st::GlmLink::Identity,
+                         opt_scal, {}, y_scal)
+                  .is_ok(),
+              "glmval scalar beta ok");
+        check_near(y_scal[0], 2.0, 1e-12, "glmval scalar beta[0]");
+        check_near(y_scal[1], 2.0, 1e-12, "glmval scalar beta[1]");
+        check_near(y_scal[2], 4.0, 1e-12, "glmval scalar beta[2]");
+        check_near(y_scal[3], 6.0, 1e-12, "glmval scalar beta[3]");
+
+        // glmfit -> glm_covb_from_se + glmval bounds (pointwise vs simultaneous, has_constant on/off, offset, binomial_size)
+        const f64 x_fit[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+        const f64 y_fit[5] = {5.1, 7.9, 11.05, 13.95, 17.0};
+        auto gfit = st::glmfit(MatRef<f64>(x_fit, usize{5}, usize{1}), y_fit, st::GlmDist::Normal,
+                               st::GlmLink::Identity);
+        check(gfit.is_ok(), "glmfit ok for glmval bounds");
+        f64 cov_rebuilt[4]{};
+        check(st::glm_covb_from_se(gfit->se.as_ref(), gfit->coeffcorr_view(),
+                                   MutMatRef<f64>(cov_rebuilt, usize{2}, usize{2}))
+                  .is_ok(),
+              "glm_covb_from_se ok");
+        for (usize i = 0; i < 4; ++i) {
+            check_near(cov_rebuilt[i], gfit->covb[i], 1e-12, "glm_covb_from_se matches covb");
+        }
+
+        const f64 xq[2] = {2.0, 4.0};
+        f64 yh[2]{}, dlo[2]{}, dhi[2]{}, yhs[2]{}, dlos[2]{}, dhis[2]{};
+        st::GlmValOptions opt_pt;
+        opt_pt.dfe = gfit->dfe;
+        opt_pt.estdisp = gfit->estdisp;
+        check(st::glmval(gfit->beta.as_ref(), MatRef<f64>(xq, usize{2}, usize{1}),
+                         st::GlmLink::Identity, opt_pt, gfit->covb_view(), yh, dlo, dhi)
+                  .is_ok(),
+              "glmval pointwise bounds ok");
+        check_near(dlo[0], dhi[0], 1e-12, "glmval identity symmetric bounds");
+        check(dlo[0] > 0.0, "glmval positive bound");
+
+        st::GlmValOptions opt_sim = opt_pt;
+        opt_sim.simultaneous = true;
+        check(st::glmval(gfit->beta.as_ref(), MatRef<f64>(xq, usize{2}, usize{1}),
+                         st::GlmLink::Identity, opt_sim, gfit->covb_view(), yhs, dlos, dhis)
+                  .is_ok(),
+              "glmval simultaneous bounds ok");
+        check(dlos[0] > dlo[0], "glmval simultaneous strictly wider than pointwise");
+
+        // estdisp = false (normal critical value) vs true (t critical value)
+        st::GlmValOptions opt_norm = opt_pt;
+        opt_norm.estdisp = false;
+        f64 yh_n[2]{}, dlo_n[2]{}, dhi_n[2]{};
+        check(st::glmval(gfit->beta.as_ref(), MatRef<f64>(xq, usize{2}, usize{1}),
+                         st::GlmLink::Identity, opt_norm, gfit->covb_view(), yh_n, dlo_n, dhi_n)
+                  .is_ok(),
+              "glmval normal crit ok");
+        check(dlo_n[0] < dlo[0], "normal crit narrower than t crit for finite dfe");
+
+        // has_constant = false, offset, binomial_size, and glmval_custom
+        const f64 b_nc[2] = {0.5, 1.0};
+        const f64 x_nc[4] = {1.0, 2.0, 0.0, 1.0}; // 2x2 col-major: [1 0; 2 1]
+        const f64 off_v[2] = {0.1, -0.1};
+        const f64 bin_v[2] = {10.0, 20.0};
+        st::GlmValOptions opt_nc;
+        opt_nc.has_constant = false;
+        opt_nc.offset = off_v;
+        opt_nc.binomial_size = bin_v;
+        f64 yc_builtin[2]{}, yc_custom[2]{};
+        check(st::glmval(b_nc, MatRef<f64>(x_nc, usize{2}, usize{2}), st::GlmLink::Log, opt_nc, {},
+                         yc_builtin)
+                  .is_ok(),
+              "glmval no-const + offset + size ok");
+        check(st::glmval_custom(
+                  b_nc, MatRef<f64>(x_nc, usize{2}, usize{2}),
+                  [](f64 eta) noexcept { return keel::exp(eta); }, opt_nc, {}, yc_custom)
+                  .is_ok(),
+              "glmval_custom ok");
+        check_near(yc_builtin[0], 10.0 * keel::exp(0.6), 1e-12, "glmval offset+size row 0");
+        check_near(yc_builtin[1], 20.0 * keel::exp(1.9), 1e-12, "glmval offset+size row 1");
+        check_near(yc_custom[0], yc_builtin[0], 1e-12, "glmval_custom matches builtin 0");
+        check_near(yc_custom[1], yc_builtin[1], 1e-12, "glmval_custom matches builtin 1");
+    }
+
+    // 4. Fuzzy C-Means clustering (fcm)
+    {
+        // 6 points in 2D (col-major 6x2): cluster near (0, 0) and (10, 10)
+        const f64 data[12] = {
+            0.0, 0.2, -0.2, 10.0, 10.2, 9.8,
+            0.0, -0.2, 0.2, 10.0, 9.8, 10.2,
+        };
+        u64 rng_state = 0x123456789abcdef0ULL;
+        auto draw_u = [&rng_state]() noexcept -> f64 {
+            rng_state += 0x9e3779b97f4a7c15ULL;
+            u64 z = (rng_state ^ (rng_state >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+            z ^= (z >> 31);
+            return as<f64>(z >> 11) * (1.0 / 9007199254740992.0);
+        };
+        st::RngStreams streams;
+        streams.next_uniform = draw_u;
+
+        auto fcm_res = st::fcm(MatRef<f64>(data, usize{6}, usize{2}), usize{2}, {}, streams);
+        check(fcm_res.is_ok(), "fcm ok");
+        check(fcm_res->cluster_n == usize{2} && fcm_res->data_n == usize{6} &&
+                  fcm_res->dim == usize{2},
+              "fcm dimensions");
+        check(!fcm_res->obj_fcn.empty(), "fcm obj_fcn non-empty");
+        for (usize i = 1; i < fcm_res->obj_fcn.size(); ++i) {
+            check(fcm_res->obj_fcn[i] <= fcm_res->obj_fcn[i - 1] + 1e-12, "fcm obj non-increasing");
+        }
+
+        const auto u_v = fcm_res->u_view();
+        for (usize n = 0; n < usize{6}; ++n) {
+            const f64 s = u_v(0, n) + u_v(1, n);
+            check_near(s, 1.0, 1e-12, "fcm membership col sum == 1");
+            check(u_v(0, n) >= 0.0 && u_v(1, n) >= 0.0, "fcm membership non-negative");
+        }
+        const auto c_v = fcm_res->centers_view();
+        const bool order01 = (keel::abs(c_v(0, 0)) < 0.5 && keel::abs(c_v(1, 0) - 10.0) < 0.5);
+        const bool order10 = (keel::abs(c_v(1, 0)) < 0.5 && keel::abs(c_v(0, 0) - 10.0) < 0.5);
+        check(order01 || order10, "fcm recovers cluster centers");
+
+        // Default RNG fallback works too
+        auto fcm_def = st::fcm(MatRef<f64>(data, usize{6}, usize{2}), usize{2});
+        check(fcm_def.is_ok(), "fcm default rng ok");
+
+        // Validation errors
+        st::FcmOptions bad_opts;
+        bad_opts.expo = 1.0;
+        check(!st::fcm(MatRef<f64>(data, usize{6}, usize{2}), usize{2}, bad_opts).is_ok(),
+              "fcm expo<=1 rejected");
+        check(!st::fcm(MatRef<f64>(data, usize{6}, usize{2}), usize{0}).is_ok(),
+              "fcm cluster_n==0 rejected");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2253,6 +2547,7 @@ int main(int argc, char** argv) {
     test_kde_ecdf_kendall_detrend_outliers();
     test_stage5b_kernels_and_drivers();
     test_group_accum_and_setops();
+    test_wave5_2_extracts();
     if (g_failures == 0) {
         keel::println("ALL stem::stats TESTS PASSED");
         return 0;

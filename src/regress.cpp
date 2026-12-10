@@ -99,32 +99,119 @@ inline f64 inv_link(f64 e, GlmLink link) noexcept {
         }
         case GlmLink::Probit:
             return norm_cdf(e, 0.0, 1.0);
+        case GlmLink::ComplLogLog:
+            return -keel::expm1(-keel::exp(clamp(e, -500.0, 500.0)));
+        case GlmLink::LogLog:
+            return keel::exp(-keel::exp(clamp(e, -500.0, 500.0)));
+        case GlmLink::Power:
+            return e;
     }
     return e;
 }
 
 inline f64 deta_dmu(f64 mu, GlmLink link) noexcept {
-    switch (link) {
-        case GlmLink::Identity:
-            return 1.0;
-        case GlmLink::Logit: {
-            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
-            return 1.0 / (m * (1.0 - m));
+    return glm_deta_dmu(mu, link, 1.0);
+}
+
+template <typename InvLinkFn>
+Error glmval_impl(ArrayRef<f64> beta, MatRef<f64> x, InvLinkFn&& inv_fn, const GlmValOptions& opts,
+                  MatRef<f64> covb, MutArrayRef<f64> out_y, MutArrayRef<f64> out_dlo,
+                  MutArrayRef<f64> out_dhi) {
+    const usize rows = x.rows();
+    const usize cols = x.cols();
+    const usize want_coef = opts.has_constant ? (cols + 1u) : cols;
+    const bool want_dlo = !out_dlo.empty();
+    const bool want_dhi = !out_dhi.empty();
+    const bool want_bounds = want_dlo || want_dhi;
+
+    if (!opts.offset.empty() && opts.offset.size() != 1u && opts.offset.size() != rows) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!opts.binomial_size.empty() && opts.binomial_size.size() != 1u &&
+        opts.binomial_size.size() != rows) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+
+    auto nv_at = [&](usize r) noexcept -> f64 {
+        if (opts.binomial_size.empty()) return 1.0;
+        return (opts.binomial_size.size() == 1u) ? opts.binomial_size[0] : opts.binomial_size[r];
+    };
+    auto off_at = [&](usize r) noexcept -> f64 {
+        if (opts.offset.empty()) return 0.0;
+        return (opts.offset.size() == 1u) ? opts.offset[0] : opts.offset[r];
+    };
+
+    if (beta.size() == 1u && !want_bounds && want_coef > 1u && out_y.size() == rows * want_coef) {
+        if (rows == 0u) return Error::ok();
+        for (usize j = 0u; j < want_coef; ++j) {
+            for (usize r = 0u; r < rows; ++r) {
+                const f64 xj =
+                    (opts.has_constant && j == 0u) ? 1.0 : x(r, opts.has_constant ? (j - 1u) : j);
+                out_y[r + j * rows] = nv_at(r) * inv_fn(beta[0] * xj + off_at(r));
+            }
         }
-        case GlmLink::Log:
-            return 1.0 / max(mu, 1e-12);
-        case GlmLink::Reciprocal: {
-            const f64 m = (keel::abs(mu) > 1e-300) ? mu : 1e-300;
-            return -1.0 / (m * m);
+        return Error::ok();
+    }
+
+    if (beta.size() != want_coef || out_y.size() != rows) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (want_bounds) {
+        if ((want_dlo && out_dlo.size() != rows) || (want_dhi && out_dhi.size() != rows)) {
+            return Error{ErrorCode::InvalidArgument};
         }
-        case GlmLink::Probit: {
-            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
-            const f64 z = norm_inv(m, 0.0, 1.0);
-            const f64 phi = norm_pdf(z, 0.0, 1.0);
-            return (phi > 1e-300) ? (1.0 / phi) : 1e300;
+        if (covb.rows() != want_coef || covb.cols() != want_coef) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        if (!(opts.confidence > 0.0 && opts.confidence < 1.0)) {
+            return Error{ErrorCode::InvalidArgument};
         }
     }
-    return 1.0;
+    if (rows == 0u) return Error::ok();
+
+    f64 crit = 0.0;
+    if (want_bounds) {
+        const f64 alpha = 1.0 - opts.confidence;
+        const f64 p_df = as<f64>(want_coef);
+        const bool use_t = opts.estdisp && is_finite(opts.dfe);
+        if (!opts.simultaneous) {
+            crit = use_t ? t_inv(1.0 - 0.5 * alpha, opts.dfe)
+                         : norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0);
+        } else {
+            crit = use_t ? keel::sqrt(p_df * f_inv(1.0 - alpha, p_df, opts.dfe))
+                         : keel::sqrt(chi2_inv(1.0 - alpha, p_df));
+        }
+    }
+
+    const usize coef_off = opts.has_constant ? 1u : 0u;
+    for (usize r = 0u; r < rows; ++r) {
+        f64 eta = (opts.has_constant ? beta[0] : 0.0) + off_at(r);
+        for (usize j = 0u; j < cols; ++j) {
+            eta += x(r, j) * beta[j + coef_off];
+        }
+        const f64 nv_r = nv_at(r);
+        const f64 yh = nv_r * inv_fn(eta);
+        out_y[r] = yh;
+
+        if (want_bounds) {
+            f64 var_eta = 0.0;
+            for (usize j = 0u; j < want_coef; ++j) {
+                const f64 xj = (opts.has_constant && j == 0u) ? 1.0 : x(r, j - coef_off);
+                f64 row_acc = 0.0;
+                for (usize k = 0u; k < want_coef; ++k) {
+                    const f64 xk = (opts.has_constant && k == 0u) ? 1.0 : x(r, k - coef_off);
+                    row_acc += covb(j, k) * xk;
+                }
+                var_eta += xj * row_acc;
+            }
+            const f64 se_eta = keel::sqrt(max(0.0, var_eta));
+            const f64 y1 = nv_r * inv_fn(eta - crit * se_eta);
+            const f64 y2 = nv_r * inv_fn(eta + crit * se_eta);
+            if (want_dlo) out_dlo[r] = yh - min(y1, y2);
+            if (want_dhi) out_dhi[r] = max(y1, y2) - yh;
+        }
+    }
+    return Error::ok();
 }
 
 inline f64 variance_fn(f64 mu, GlmDist d) noexcept {
@@ -620,6 +707,19 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
                 eta[i] = norm_inv(m, 0.0, 1.0);
                 break;
             }
+            case GlmLink::ComplLogLog: {
+                const f64 m = clamp(mu[i], 1e-12, 1.0 - 1e-12);
+                eta[i] = keel::log(-keel::log1p(-m));
+                break;
+            }
+            case GlmLink::LogLog: {
+                const f64 m = clamp(mu[i], 1e-12, 1.0 - 1e-12);
+                eta[i] = keel::log(-keel::log(m));
+                break;
+            }
+            case GlmLink::Power:
+                eta[i] = mu[i];
+                break;
         }
     }
 
@@ -746,24 +846,164 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
     return out;
 }
 
+f64 glm_link(f64 mu, GlmLink link, f64 power) noexcept {
+    switch (link) {
+        case GlmLink::Identity:
+            return mu;
+        case GlmLink::Logit:
+            return keel::log(mu / (1.0 - mu));
+        case GlmLink::Log:
+            return keel::log(mu);
+        case GlmLink::Reciprocal:
+            return 1.0 / mu;
+        case GlmLink::Probit:
+            return norm_inv(mu, 0.0, 1.0);
+        case GlmLink::ComplLogLog:
+            return keel::log(-keel::log1p(-mu));
+        case GlmLink::LogLog:
+            return keel::log(-keel::log(mu));
+        case GlmLink::Power:
+            return (power == 0.0) ? keel::log(mu) : keel::pow(mu, power);
+    }
+    return mu;
+}
+
+f64 glm_inv_link(f64 eta, GlmLink link, f64 power) noexcept {
+    switch (link) {
+        case GlmLink::Identity:
+            return eta;
+        case GlmLink::Logit:
+            return sigmoid(eta);
+        case GlmLink::Log:
+            return keel::exp(eta);
+        case GlmLink::Reciprocal:
+            return 1.0 / eta;
+        case GlmLink::Probit:
+            return norm_cdf(eta, 0.0, 1.0);
+        case GlmLink::ComplLogLog:
+            return -keel::expm1(-keel::exp(eta));
+        case GlmLink::LogLog:
+            return keel::exp(-keel::exp(eta));
+        case GlmLink::Power:
+            return (power == 0.0) ? keel::exp(eta) : keel::pow(eta, 1.0 / power);
+    }
+    return eta;
+}
+
+f64 glm_deta_dmu(f64 mu, GlmLink link, f64 power) noexcept {
+    switch (link) {
+        case GlmLink::Identity:
+            return 1.0;
+        case GlmLink::Logit: {
+            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
+            return 1.0 / (m * (1.0 - m));
+        }
+        case GlmLink::Log:
+            return 1.0 / max(mu, 1e-12);
+        case GlmLink::Reciprocal: {
+            const f64 m = (keel::abs(mu) > 1e-300) ? mu : 1e-300;
+            return -1.0 / (m * m);
+        }
+        case GlmLink::Probit: {
+            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
+            const f64 z = norm_inv(m, 0.0, 1.0);
+            const f64 phi = norm_pdf(z, 0.0, 1.0);
+            return (phi > 1e-300) ? (1.0 / phi) : 1e300;
+        }
+        case GlmLink::ComplLogLog: {
+            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
+            return -1.0 / ((1.0 - m) * keel::log1p(-m));
+        }
+        case GlmLink::LogLog: {
+            const f64 m = clamp(mu, 1e-12, 1.0 - 1e-12);
+            return 1.0 / (m * keel::log(m));
+        }
+        case GlmLink::Power: {
+            if (power == 0.0) return 1.0 / max(mu, 1e-12);
+            if (power == 1.0) return 1.0;
+            const f64 m = max(mu, 1e-12);
+            return power * keel::pow(m, power - 1.0);
+        }
+    }
+    return 1.0;
+}
+
+f64 glm_dmu_deta(f64 eta, GlmLink link, f64 power) noexcept {
+    switch (link) {
+        case GlmLink::Identity:
+            return 1.0;
+        case GlmLink::Logit: {
+            const f64 m = sigmoid(eta);
+            return m * (1.0 - m);
+        }
+        case GlmLink::Log:
+            return keel::exp(eta);
+        case GlmLink::Reciprocal:
+            return -1.0 / (eta * eta);
+        case GlmLink::Probit:
+            return norm_pdf(eta, 0.0, 1.0);
+        case GlmLink::ComplLogLog: {
+            if (eta > 709.0) return 0.0;
+            const f64 e = keel::exp(eta);
+            return e * keel::exp(-e);
+        }
+        case GlmLink::LogLog: {
+            if (eta > 709.0) return 0.0;
+            const f64 e = keel::exp(eta);
+            return -e * keel::exp(-e);
+        }
+        case GlmLink::Power: {
+            if (power == 0.0) return keel::exp(eta);
+            if (power == 1.0) return 1.0;
+            return (1.0 / power) * keel::pow(eta, 1.0 / power - 1.0);
+        }
+    }
+    return 1.0;
+}
+
+Error glm_covb_from_se(ArrayRef<f64> se, MatRef<f64> coeffcorr, MutMatRef<f64> out_covb) noexcept {
+    const usize p = se.size();
+    if (out_covb.rows() != p || out_covb.cols() != p) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool has_corr = !coeffcorr.empty();
+    if (has_corr && (coeffcorr.rows() != p || coeffcorr.cols() != p)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    for (usize k = 0u; k < p; ++k) {
+        for (usize j = 0u; j < p; ++j) {
+            const f64 c = has_corr ? coeffcorr(j, k) : ((j == k) ? 1.0 : 0.0);
+            out_covb(j, k) = se[j] * se[k] * c;
+        }
+    }
+    return Error::ok();
+}
+
 Error glmval(ArrayRef<f64> beta, MatRef<f64> x, GlmLink link, MutArrayRef<f64> out_y) noexcept {
     if (x.empty()) {
         if (beta.size() != 1u) return Error{ErrorCode::InvalidArgument};
-        const f64 val = inv_link(beta[0], link);
+        const f64 val = glm_inv_link(beta[0], link, 1.0);
         for (usize i = 0; i < out_y.size(); ++i) out_y[i] = val;
         return Error::ok();
     }
-    const usize m = x.rows();
-    const usize p_in = x.cols();
-    if (beta.size() != p_in + 1u || out_y.size() != m) {
-        return Error{ErrorCode::InvalidArgument};
-    }
-    for (usize i = 0; i < m; ++i) {
-        f64 eta = beta[0];
-        for (usize j = 0; j < p_in; ++j) eta += x(i, j) * beta[j + 1];
-        out_y[i] = inv_link(eta, link);
-    }
-    return Error::ok();
+    const GlmValOptions opts{};
+    return glmval(beta, x, link, opts, {}, out_y);
+}
+
+Error glmval(ArrayRef<f64> beta, MatRef<f64> x, GlmLink link, const GlmValOptions& opts,
+             MatRef<f64> covb, MutArrayRef<f64> out_y, MutArrayRef<f64> out_dlo,
+             MutArrayRef<f64> out_dhi) noexcept {
+    const f64 power = opts.link_power;
+    return glmval_impl(
+        beta, x, [link, power](f64 eta) noexcept { return glm_inv_link(eta, link, power); }, opts,
+        covb, out_y, out_dlo, out_dhi);
+}
+
+Error glmval_custom(ArrayRef<f64> beta, MatRef<f64> x, FunctionRef<f64(f64)> inv_link_fn,
+                    const GlmValOptions& opts, MatRef<f64> covb, MutArrayRef<f64> out_y,
+                    MutArrayRef<f64> out_dlo, MutArrayRef<f64> out_dhi) {
+    if (!inv_link_fn) return Error{ErrorCode::InvalidArgument};
+    return glmval_impl(beta, x, inv_link_fn, opts, covb, out_y, out_dlo, out_dhi);
 }
 
 } // namespace stem::stats

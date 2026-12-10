@@ -963,6 +963,40 @@ f64 nct_inv(f64 p, f64 nu, f64 delta) noexcept {
     return x;
 }
 
+Moments nct_stat(f64 nu, f64 delta) noexcept {
+    if (!(nu > 0.0) || is_nan(delta)) {
+        return {keel::kNaN, keel::kNaN};
+    }
+    if (is_inf(nu)) {
+        return {delta, 1.0};
+    }
+    f64 m = keel::kNaN;
+    f64 v = keel::kNaN;
+    if (nu > 1.0) {
+        if (delta == 0.0) {
+            m = 0.0;
+        } else if (nu >= 1e7) {
+            const f64 inv_nu = 1.0 / nu;
+            const f64 c = 1.0 + 0.75 * inv_nu + (25.0 / 32.0) * inv_nu * inv_nu +
+                          (105.0 / 128.0) * inv_nu * inv_nu * inv_nu;
+            m = delta * c;
+        } else {
+            const f64 log_ratio =
+                stem::specfun::gammaln(0.5 * (nu - 1.0)) - stem::specfun::gammaln(0.5 * nu);
+            m = delta * keel::sqrt(0.5 * nu) * keel::exp(log_ratio);
+        }
+    }
+    if (nu > 2.0) {
+        if (nu >= 1e7 && is_finite(delta)) {
+            const f64 inv_nu = 1.0 / nu;
+            v = nu / (nu - 2.0) + delta * delta * (0.5 * inv_nu + (15.0 / 8.0) * inv_nu * inv_nu);
+        } else {
+            v = nu * (1.0 + delta * delta) / (nu - 2.0) - m * m;
+        }
+    }
+    return {m, v};
+}
+
 f64 ncf_pdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0) || is_nan(x)) {
         return keel::kNaN;
@@ -1080,6 +1114,37 @@ f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept {
         x = x_new;
     }
     return x;
+}
+
+Moments ncf_stat(f64 nu1, f64 nu2, f64 delta) noexcept {
+    if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0)) {
+        return {keel::kNaN, keel::kNaN};
+    }
+    if (is_inf(nu2)) {
+        if (is_inf(nu1)) {
+            return is_finite(delta) ? Moments{1.0, 0.0} : Moments{keel::kNaN, keel::kNaN};
+        }
+        return {1.0 + delta / nu1, 2.0 * (nu1 + 2.0 * delta) / (nu1 * nu1)};
+    }
+    if (is_inf(nu1)) {
+        const f64 m = (nu2 > 2.0) ? (nu2 / (nu2 - 2.0)) : keel::kNaN;
+        const f64 v = (nu2 > 4.0)
+                          ? (2.0 * nu2 * nu2 / ((nu2 - 2.0) * (nu2 - 2.0) * (nu2 - 4.0)))
+                          : keel::kNaN;
+        return {m, v};
+    }
+    f64 m = keel::kNaN;
+    f64 v = keel::kNaN;
+    if (nu2 > 2.0) {
+        m = nu2 * (nu1 + delta) / (nu1 * (nu2 - 2.0));
+    }
+    if (nu2 > 4.0) {
+        const f64 ratio = nu2 / nu1;
+        const f64 num = (nu1 + delta) * (nu1 + delta) + (nu1 + 2.0 * delta) * (nu2 - 2.0);
+        const f64 den = (nu2 - 2.0) * (nu2 - 2.0) * (nu2 - 4.0);
+        v = 2.0 * ratio * ratio * num / den;
+    }
+    return {m, v};
 }
 
 } // namespace stem::stats
