@@ -2045,4 +2045,44 @@ void ismembertol_f64(ArrayRef<f64> a, ArrayRef<f64> s, f64 tol, MutArrayRef<u8> 
 [[nodiscard]] UniqueIndexedF64 uniquetol_indexed_f64(ArrayRef<f64> x, f64 tol,
                                                      Allocator* alloc = nullptr);
 
+struct TolSetOptions {
+    bool by_rows = false;
+    bool has_data_scale = false;
+    ArrayRef<f64> data_scale{};
+    bool output_all_indices = false;
+};
+
+struct IsmemberTolResult {
+    Array<u8> tf;
+    Array<f64> loc_1based;
+    Array<usize> all_offsets;
+    Array<f64> all_indices_1based;
+    IsmemberTolResult() noexcept = default;
+    explicit IsmemberTolResult(Allocator* alloc) noexcept
+        : tf(alloc), loc_1based(alloc), all_offsets(alloc), all_indices_1based(alloc) {}
+};
+
+struct UniqueTolResult {
+    Array<f64> values;
+    usize out_count = 0;
+    usize cols = 1;
+    Array<f64> ia_1based;
+    Array<usize> all_offsets;
+    Array<f64> all_ia_1based;
+    Array<f64> ic_1based;
+    UniqueTolResult() noexcept = default;
+    explicit UniqueTolResult(Allocator* alloc) noexcept
+        : values(alloc), ia_1based(alloc), all_offsets(alloc), all_ia_1based(alloc), ic_1based(alloc) {}
+};
+
+[[nodiscard]] IsmemberTolResult ismembertol_opts_f64(ArrayRef<f64> a, usize a_rows, usize a_cols,
+                                                     ArrayRef<f64> b, usize b_rows, usize b_cols,
+                                                     f64 tol, const TolSetOptions& opts,
+                                                     bool want_loc, Allocator* alloc = nullptr);
+
+[[nodiscard]] UniqueTolResult uniquetol_opts_f64(ArrayRef<f64> x, usize rows, usize cols,
+                                                 f64 tol, const TolSetOptions& opts,
+                                                 bool want_ia, bool want_ic,
+                                                 Allocator* alloc = nullptr);
+
 } // namespace stem::stats

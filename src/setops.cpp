@@ -1446,4 +1446,291 @@ Array<f64> uniquetol_f64(ArrayRef<f64> x, f64 tol, Allocator* alloc) {
     return out;
 }
 
+namespace {
+
+[[nodiscard]] inline bool tol_scalar_match(f64 x, f64 y, f64 tol, f64 ds) noexcept {
+    if (is_nan(x) || is_nan(y)) return false;
+    if (x == y) return true;
+    if (!is_finite(x) || !is_finite(y)) return false;
+    if (is_inf(ds)) return true;
+    return abs(x - y) <= tol * ds;
+}
+
+[[nodiscard]] inline f64 finite_max_abs(ArrayRef<f64> a, ArrayRef<f64> b = {}) noexcept {
+    f64 m = 0.0;
+    for (usize i = 0u; i < a.size(); ++i) {
+        if (is_finite(a[i])) {
+            const f64 v = abs(a[i]);
+            if (v > m) m = v;
+        }
+    }
+    for (usize i = 0u; i < b.size(); ++i) {
+        if (is_finite(b[i])) {
+            const f64 v = abs(b[i]);
+            if (v > m) m = v;
+        }
+    }
+    return m;
+}
+
+void compute_col_datascale(const f64* a, usize a_rows, const f64* b, usize b_rows,
+                           usize cols, const TolSetOptions& opts, MutArrayRef<f64> out_ds) noexcept {
+    for (usize c = 0u; c < cols; ++c) {
+        if (opts.has_data_scale && !opts.data_scale.empty()) {
+            out_ds[c] = (opts.data_scale.size() == 1u) ? opts.data_scale[0] : opts.data_scale[c];
+            continue;
+        }
+        f64 m = 0.0;
+        if (a != nullptr) {
+            const f64* ac = a + c * a_rows;
+            for (usize r = 0u; r < a_rows; ++r) {
+                if (is_finite(ac[r])) {
+                    const f64 v = abs(ac[r]);
+                    if (v > m) m = v;
+                }
+            }
+        }
+        if (b != nullptr) {
+            const f64* bc = b + c * b_rows;
+            for (usize r = 0u; r < b_rows; ++r) {
+                if (is_finite(bc[r])) {
+                    const f64 v = abs(bc[r]);
+                    if (v > m) m = v;
+                }
+            }
+        }
+        out_ds[c] = m;
+    }
+}
+
+[[nodiscard]] inline bool rows_tol_match(const f64* a, usize a_rows, usize ra,
+                                         const f64* b, usize b_rows, usize rb,
+                                         usize cols, f64 tol, ArrayRef<f64> ds) noexcept {
+    for (usize c = 0u; c < cols; ++c) {
+        if (!tol_scalar_match(a[c * a_rows + ra], b[c * b_rows + rb], tol, ds[c])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+IsmemberTolResult ismembertol_opts_f64(ArrayRef<f64> a, usize a_rows, usize a_cols,
+                                       ArrayRef<f64> b, usize b_rows, usize b_cols,
+                                       f64 tol, const TolSetOptions& opts,
+                                       bool want_loc, Allocator* alloc) {
+    IsmemberTolResult res(alloc);
+    const usize na = opts.by_rows ? a_rows : a.size();
+    const usize nb = opts.by_rows ? b_rows : b.size();
+    res.tf.resize_uninit(na);
+    if (na == 0u) {
+        if (want_loc && opts.output_all_indices) res.all_offsets.push_back(usize{0});
+        return res;
+    }
+
+    if (want_loc && !opts.output_all_indices) {
+        res.loc_1based.resize_uninit(na);
+    } else if (want_loc && opts.output_all_indices) {
+        res.all_offsets.reserve(na + 1u);
+        res.all_offsets.push_back(usize{0});
+    }
+
+    if (!opts.by_rows) {
+        const f64 ds = (opts.has_data_scale && !opts.data_scale.empty())
+            ? opts.data_scale[0]
+            : finite_max_abs(a, b);
+        for (usize i = 0u; i < na; ++i) {
+            usize first_hit = 0u;
+            for (usize j = 0u; j < nb; ++j) {
+                if (tol_scalar_match(a[i], b[j], tol, ds)) {
+                    if (first_hit == 0u) first_hit = j + 1u;
+                    if (!want_loc || !opts.output_all_indices) break;
+                    res.all_indices_1based.push_back(as<f64>(j + 1u));
+                }
+            }
+            res.tf[i] = (first_hit > 0u) ? u8{1} : u8{0};
+            if (want_loc) {
+                if (opts.output_all_indices) {
+                    if (first_hit == 0u) res.all_indices_1based.push_back(0.0);
+                    res.all_offsets.push_back(res.all_indices_1based.size());
+                } else {
+                    res.loc_1based[i] = as<f64>(first_hit);
+                }
+            }
+        }
+        return res;
+    }
+
+    const usize cols = keel::min(a_cols, b_cols);
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<f64> ds(scratch.allocator());
+    ds.resize_uninit(a_cols);
+    compute_col_datascale(a.data(), a_rows, b.data(), b_rows, a_cols, opts, ds.as_mut_ref());
+
+    for (usize i = 0u; i < na; ++i) {
+        usize first_hit = 0u;
+        if (cols == a_cols) {
+            for (usize j = 0u; j < nb; ++j) {
+                if (rows_tol_match(a.data(), a_rows, i, b.data(), b_rows, j, cols, tol, ds.as_ref())) {
+                    if (first_hit == 0u) first_hit = j + 1u;
+                    if (!want_loc || !opts.output_all_indices) break;
+                    res.all_indices_1based.push_back(as<f64>(j + 1u));
+                }
+            }
+        }
+        res.tf[i] = (first_hit > 0u) ? u8{1} : u8{0};
+        if (want_loc) {
+            if (opts.output_all_indices) {
+                if (first_hit == 0u) res.all_indices_1based.push_back(0.0);
+                res.all_offsets.push_back(res.all_indices_1based.size());
+            } else {
+                res.loc_1based[i] = as<f64>(first_hit);
+            }
+        }
+    }
+    return res;
+}
+
+UniqueTolResult uniquetol_opts_f64(ArrayRef<f64> x, usize rows, usize cols,
+                                   f64 tol, const TolSetOptions& opts,
+                                   bool want_ia, bool want_ic, Allocator* alloc) {
+    UniqueTolResult res(alloc);
+    res.cols = opts.by_rows ? cols : 1u;
+    const usize n = opts.by_rows ? rows : x.size();
+    if (n == 0u) {
+        if (want_ia && opts.output_all_indices) res.all_offsets.push_back(usize{0});
+        return res;
+    }
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* sa = scratch.allocator();
+
+    if (!opts.by_rows) {
+        const f64 ds = (opts.has_data_scale && !opts.data_scale.empty())
+            ? opts.data_scale[0]
+            : finite_max_abs(x);
+        struct TolElem { f64 v; usize orig; };
+        Array<TolElem> vals(sa);
+        vals.reserve(n);
+        for (usize i = 0u; i < n; ++i) vals.push_back(TolElem{x[i], i});
+        keel::stable_sort(vals.begin(), vals.end(), [](const TolElem& a, const TolElem& b) noexcept {
+            if (is_nan(b.v)) return !is_nan(a.v);
+            if (is_nan(a.v)) return false;
+            return a.v < b.v;
+        });
+
+        res.values.reserve(n);
+        if (want_ic) res.ic_1based.resize_uninit(n);
+        if (want_ia && !opts.output_all_indices) res.ia_1based.reserve(n);
+        if (want_ia && opts.output_all_indices) res.all_offsets.push_back(usize{0});
+
+        Array<usize> cluster_members(sa);
+        auto flush_cluster = [&]() {
+            if (cluster_members.empty() || !want_ia || !opts.output_all_indices) return;
+            keel::sort(cluster_members.begin(), cluster_members.end());
+            for (usize idx : cluster_members) {
+                res.all_ia_1based.push_back(as<f64>(idx + 1u));
+            }
+            res.all_offsets.push_back(res.all_ia_1based.size());
+            cluster_members.clear();
+        };
+
+        for (usize i = 0u; i < vals.size(); ++i) {
+            const f64 v = vals[i].v;
+            if (is_nan(v)) {
+                flush_cluster();
+                res.values.push_back(v);
+                if (want_ia) {
+                    if (opts.output_all_indices) {
+                        res.all_ia_1based.push_back(as<f64>(vals[i].orig + 1u));
+                        res.all_offsets.push_back(res.all_ia_1based.size());
+                    } else {
+                        res.ia_1based.push_back(as<f64>(vals[i].orig + 1u));
+                    }
+                }
+                if (want_ic) res.ic_1based[vals[i].orig] = as<f64>(res.values.size());
+                continue;
+            }
+            if (res.values.empty() || is_nan(res.values.back()) || !tol_scalar_match(v, res.values.back(), tol, ds)) {
+                flush_cluster();
+                res.values.push_back(v);
+                if (want_ia && !opts.output_all_indices) {
+                    res.ia_1based.push_back(as<f64>(vals[i].orig + 1u));
+                }
+            }
+            if (want_ia && opts.output_all_indices) {
+                cluster_members.push_back(vals[i].orig);
+            }
+            if (want_ic) res.ic_1based[vals[i].orig] = as<f64>(res.values.size());
+        }
+        flush_cluster();
+        res.out_count = res.values.size();
+        return res;
+    }
+
+    Array<f64> ds(sa);
+    ds.resize_uninit(cols);
+    compute_col_datascale(x.data(), rows, nullptr, 0u, cols, opts, ds.as_mut_ref());
+
+    Array<usize> order(sa);
+    order.resize_uninit(rows);
+    for (usize r = 0u; r < rows; ++r) order[r] = r;
+    const f64* xp = x.data();
+    keel::stable_sort(order.begin(), order.end(), [xp, rows, cols](usize a, usize b) noexcept {
+        const bool an = row_has_nan(xp, rows, cols, a);
+        const bool bn = row_has_nan(xp, rows, cols, b);
+        if (an != bn) return bn;
+        if (an) return a < b;
+        const i32 cmp = cmp_rows_lex(xp, rows, cols, a, b);
+        return (cmp != 0) ? (cmp < 0) : (a < b);
+    });
+
+    Array<u8> assigned(sa);
+    assigned.resize(rows);
+    Array<usize> rep_rows(sa);
+    rep_rows.reserve(rows);
+    if (want_ia && !opts.output_all_indices) res.ia_1based.reserve(rows);
+    if (want_ia && opts.output_all_indices) res.all_offsets.push_back(usize{0});
+    if (want_ic) res.ic_1based.resize_uninit(rows);
+
+    Array<usize> members(sa);
+    for (usize p = 0u; p < rows; ++p) {
+        if (assigned[p] != 0u) continue;
+        const usize rep = order[p];
+        assigned[p] = 1u;
+        rep_rows.push_back(rep);
+        const usize cid = rep_rows.size();
+        if (want_ic) res.ic_1based[rep] = as<f64>(cid);
+        if (want_ia && !opts.output_all_indices) res.ia_1based.push_back(as<f64>(rep + 1u));
+        members.clear();
+        members.push_back(rep);
+
+        if (!row_has_nan(xp, rows, cols, rep)) {
+            for (usize q = p + 1u; q < rows; ++q) {
+                if (assigned[q] != 0u) continue;
+                const usize cand = order[q];
+                if (row_has_nan(xp, rows, cols, cand)) break;
+                if (cols > 0u && !tol_scalar_match(xp[rep], xp[cand], tol, ds[0]) && is_finite(xp[rep]) && is_finite(xp[cand]) && xp[cand] > xp[rep]) {
+                    break;
+                }
+                if (rows_tol_match(xp, rows, rep, xp, rows, cand, cols, tol, ds.as_ref())) {
+                    assigned[q] = 1u;
+                    if (want_ic) res.ic_1based[cand] = as<f64>(cid);
+                    members.push_back(cand);
+                }
+            }
+        }
+        if (want_ia && opts.output_all_indices) {
+            keel::sort(members.begin(), members.end());
+            for (usize idx : members) res.all_ia_1based.push_back(as<f64>(idx + 1u));
+            res.all_offsets.push_back(res.all_ia_1based.size());
+        }
+    }
+
+    res.out_count = rep_rows.size();
+    res.values = gather_rows(xp, rows, cols, rep_rows.as_ref(), alloc);
+    return res;
+}
+
 } // namespace stem::stats
