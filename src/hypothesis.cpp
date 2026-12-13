@@ -6,6 +6,7 @@
 #include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/core.h"
 #include "keel/math.h"
 #include "keel/random.h"
 #include "stem/specfun.h"
@@ -1654,7 +1655,7 @@ Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha, Allocator* alloc
 
     f64 mean_v = 0.0;
     f64 var_v = 0.0;
-    (void)sample_mean_var(xs.as_ref(), mean_v, var_v);
+    keel::discard(sample_mean_var(xs.as_ref(), mean_v, var_v));
     const f64 sd = keel::sqrt(var_v);
     if (!(sd > 0.0) || !is_finite(sd)) {
         return Error{ErrorCode::Singular};

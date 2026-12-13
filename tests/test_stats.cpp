@@ -1,3 +1,4 @@
+#include <keel/core.h>
 #include <keel/format.h>
 #include <keel/math.h>
 #include <keel/string.h>
@@ -1095,44 +1096,44 @@ void dump_reference() {
     const f64 px[12] = {1.0, 2.0, 0.0, 4.0, 0.0, 3.0, 1.0, 2.0, 2.0, 1.0, 5.0, 0.0};
     const MatRef<f64> px_mat(px, 4, 3);
     f64 pd[6]{};
-    (void)st::pdist(px_mat, st::DistanceMetric::Euclidean, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Euclidean, pd));
     print_vec("PDIST_EUC", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Cityblock, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Cityblock, pd));
     print_vec("PDIST_L1", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Chebychev, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Chebychev, pd));
     print_vec("PDIST_CHEB", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Minkowski, 3.0, {}, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Minkowski, 3.0, {}, pd));
     print_vec("PDIST_MINK3", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Cosine, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Cosine, pd));
     print_vec("PDIST_COS", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Correlation, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Correlation, pd));
     print_vec("PDIST_CORR", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Spearman, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Spearman, pd));
     print_vec("PDIST_SPEAR", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Seuclidean, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Seuclidean, pd));
     print_vec("PDIST_SEUC", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Hamming, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Hamming, pd));
     print_vec("PDIST_HAM", pd);
-    (void)st::pdist(px_mat, st::DistanceMetric::Jaccard, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Jaccard, pd));
     print_vec("PDIST_JAC", pd);
     // Binary 4x4 matrix (col-major) where MATLAB and SciPy Jaccard agree identically
     const f64 px_bin[16] = {1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0};
-    (void)st::pdist(MatRef<f64>(px_bin, 4, 4), st::DistanceMetric::Jaccard, pd);
+    keel::discard(st::pdist(MatRef<f64>(px_bin, 4, 4), st::DistanceMetric::Jaccard, pd));
     print_vec("PDIST_JAC_BIN", pd);
 
     const f64 mx_ref[10] = {1.0, 2.0, 3.0, 4.0, 6.0, 2.0, 1.0, 4.0, 3.0, 7.0}; // 5x2 col-major
     const f64 my_qry[4] = {2.5, 5.0, 3.0, 1.0};                               // 2x2 col-major
     f64 md2[2]{};
-    (void)st::mahal_qr(MatRef<f64>(mx_ref, 5, 2), MatRef<f64>(my_qry, 2, 2), md2);
+    keel::discard(st::mahal_qr(MatRef<f64>(mx_ref, 5, 2), MatRef<f64>(my_qry, 2, 2), md2));
     print_vec("MAHAL_QR", md2);
 
     // 5. Linkage, cophenet, inconsistent, silhouette
-    (void)st::pdist(px_mat, st::DistanceMetric::Euclidean, pd);
+    keel::discard(st::pdist(px_mat, st::DistanceMetric::Euclidean, pd));
     f64 z_avg[9]{}, z_ward[9]{}, dcoph[6]{}, inc[12]{};
-    (void)st::linkage(pd, 4, st::LinkageMethod::Average, MutMatRef<f64>(z_avg, 3, 3));
-    (void)st::linkage(pd, 4, st::LinkageMethod::Ward, MutMatRef<f64>(z_ward, 3, 3));
+    keel::discard(st::linkage(pd, 4, st::LinkageMethod::Average, MutMatRef<f64>(z_avg, 3, 3)));
+    keel::discard(st::linkage(pd, 4, st::LinkageMethod::Ward, MutMatRef<f64>(z_ward, 3, 3)));
     const f64 coph_r = st::cophenet(MatRef<f64>(z_avg, 3, 3), pd, dcoph).value();
-    (void)st::inconsistent(MatRef<f64>(z_avg, 3, 3), 2, MutMatRef<f64>(inc, 3, 4));
+    keel::discard(st::inconsistent(MatRef<f64>(z_avg, 3, 3), 2, MutMatRef<f64>(inc, 3, 4)));
     print_vec("LINK_AVG", z_avg);
     print_vec("LINK_WARD", z_ward);
     print_val("COPHENET_R", coph_r);
@@ -1140,7 +1141,7 @@ void dump_reference() {
 
     const i32 slbl[4] = {0, 0, 1, 1};
     f64 sil[4]{};
-    (void)st::silhouette(px_mat, slbl, st::DistanceMetric::Euclidean, 2.0, sil);
+    keel::discard(st::silhouette(px_mat, slbl, st::DistanceMetric::Euclidean, 2.0, sil));
     print_vec("SILHOUETTE", sil);
 
     // 6. ANOVA & nonparametric rank tests
@@ -1187,8 +1188,8 @@ void dump_reference() {
     const f64 rdg_x[12] = {1, 2, 3, 4, 5, 6, 2, 1, 4, 3, 6, 5}; // 6x2
     const f64 rdg_k[2] = {0.0, 2.5};
     f64 rdg_b0[6]{}, rdg_b1[4]{};
-    (void)st::ridge(MatRef<f64>(rdg_x, 6, 2), ry, rdg_k, false, MutMatRef<f64>(rdg_b0, 3, 2));
-    (void)st::ridge(MatRef<f64>(rdg_x, 6, 2), ry, rdg_k, true, MutMatRef<f64>(rdg_b1, 2, 2));
+    keel::discard(st::ridge(MatRef<f64>(rdg_x, 6, 2), ry, rdg_k, false, MutMatRef<f64>(rdg_b0, 3, 2)));
+    keel::discard(st::ridge(MatRef<f64>(rdg_x, 6, 2), ry, rdg_k, true, MutMatRef<f64>(rdg_b1, 2, 2)));
     print_vec("RIDGE_UNSCALED", rdg_b0);
     print_vec("RIDGE_SCALED", rdg_b1);
 
@@ -1208,8 +1209,8 @@ void dump_reference() {
     const f64 xp[15] = {1.0, 2.0, 3.5, 4.1, 6.2, 2.1, 1.8, 4.0, 5.2, 5.9,
                         0.5, 1.5, 2.0, 3.8, 4.7}; // 5x3
     f64 p_coeff[9]{}, p_score[15]{}, p_lat[3]{}, p_tsq[5]{}, p_exp[3]{}, p_mu[3]{};
-    (void)st::pca(MatRef<f64>(xp, 5, 3), MutMatRef<f64>(p_coeff, 3, 3),
-                  MutMatRef<f64>(p_score, 5, 3), p_lat, p_tsq, p_exp, p_mu);
+    keel::discard(st::pca(MatRef<f64>(xp, 5, 3), MutMatRef<f64>(p_coeff, 3, 3),
+                  MutMatRef<f64>(p_score, 5, 3), p_lat, p_tsq, p_exp, p_mu));
     print_vec("PCA_COEFF", p_coeff);
     print_vec("PCA_LATENT", p_lat);
     print_vec("PCA_TSQ", p_tsq);
@@ -1217,7 +1218,7 @@ void dump_reference() {
 
     const f64 bad_c[9] = {1.0, 0.9, 0.9, 0.9, 1.0, -0.9, 0.9, -0.9, 1.0};
     f64 nc[9]{};
-    (void)st::nearcorr(MatRef<f64>(bad_c, 3, 3), {}, 1e-10, 500, MutMatRef<f64>(nc, 3, 3));
+    keel::discard(st::nearcorr(MatRef<f64>(bad_c, 3, 3), {}, 1e-10, 500, MutMatRef<f64>(nc, 3, 3)));
     print_vec("NEARCORR", nc);
 
     // 9. Copulas & Multivariate Densities
@@ -1227,23 +1228,23 @@ void dump_reference() {
     const MatRef<f64> cr2_mat(cr2, 2, 2);
     f64 cout2[2]{};
     print_val("BIVNORM_CDF", st::bivnorm_cdf(0.8, -0.4, 0.65));
-    (void)st::copula_pdf_gaussian(cu_mat, cr2_mat, cout2);
+    keel::discard(st::copula_pdf_gaussian(cu_mat, cr2_mat, cout2));
     print_vec("COP_GAUSS_PDF", cout2);
-    (void)st::copula_cdf_gaussian_2d(cu_mat, 0.6, cout2);
+    keel::discard(st::copula_cdf_gaussian_2d(cu_mat, 0.6, cout2));
     print_vec("COP_GAUSS_CDF", cout2);
-    (void)st::copula_pdf_t(cu_mat, cr2_mat, 5.0, cout2);
+    keel::discard(st::copula_pdf_t(cu_mat, cr2_mat, 5.0, cout2));
     print_vec("COP_T_PDF", cout2);
-    (void)st::copula_pdf_clayton(cu_mat, 2.5, cout2);
+    keel::discard(st::copula_pdf_clayton(cu_mat, 2.5, cout2));
     print_vec("COP_CLAYTON_PDF", cout2);
-    (void)st::copula_cdf_clayton(cu_mat, 2.5, cout2);
+    keel::discard(st::copula_cdf_clayton(cu_mat, 2.5, cout2));
     print_vec("COP_CLAYTON_CDF", cout2);
-    (void)st::copula_pdf_frank(cu_mat, 3.0, cout2);
+    keel::discard(st::copula_pdf_frank(cu_mat, 3.0, cout2));
     print_vec("COP_FRANK_PDF", cout2);
-    (void)st::copula_cdf_frank(cu_mat, 3.0, cout2);
+    keel::discard(st::copula_cdf_frank(cu_mat, 3.0, cout2));
     print_vec("COP_FRANK_CDF", cout2);
-    (void)st::copula_pdf_gumbel(cu_mat, 2.2, cout2);
+    keel::discard(st::copula_pdf_gumbel(cu_mat, 2.2, cout2));
     print_vec("COP_GUMBEL_PDF", cout2);
-    (void)st::copula_cdf_gumbel(cu_mat, 2.2, cout2);
+    keel::discard(st::copula_cdf_gumbel(cu_mat, 2.2, cout2));
     print_vec("COP_GUMBEL_CDF", cout2);
 
     const f64 mvx[4] = {0.5, -1.2, -0.3, 0.7}; // 2x2 col-major
@@ -1251,18 +1252,18 @@ void dump_reference() {
     const f64 mvdf[2] = {5.0, 10.0};
     const MatRef<f64> mvx_mat(mvx, 2, 2);
     const MatRef<f64> mvs_mat(mvs, 2, 2);
-    (void)st::mvnpdf_full(mvx_mat, mvs_mat, cout2);
+    keel::discard(st::mvnpdf_full(mvx_mat, mvs_mat, cout2));
     print_vec("MVNPDF", cout2);
-    (void)st::mvtpdf_full(mvx_mat, cr2_mat, mvdf, cout2);
+    keel::discard(st::mvtpdf_full(mvx_mat, cr2_mat, mvdf, cout2));
     print_vec("MVTPDF", cout2);
     const f64 mnc[3] = {3.0, 2.0, 1.0};
     const f64 mnp[3] = {0.5, 0.3, 0.2};
     f64 mno[1]{};
-    (void)st::mnpdf_rows(MatRef<f64>(mnc, 1, 3), MatRef<f64>(mnp, 1, 3), mno);
+    keel::discard(st::mnpdf_rows(MatRef<f64>(mnc, 1, 3), MatRef<f64>(mnp, 1, 3), mno));
     print_val("MNPDF", mno[0]);
 
     f64 cor_r[4]{}, cor_s[2]{};
-    (void)st::corrcov(mvs_mat, MutMatRef<f64>(cor_r, 2, 2), cor_s);
+    keel::discard(st::corrcov(mvs_mat, MutMatRef<f64>(cor_r, 2, 2), cor_s));
     print_vec("CORRCOV_R", cor_r);
     print_vec("CORRCOV_S", cor_s);
 
@@ -1434,15 +1435,15 @@ void dump_reference() {
     const f64 xrf[16] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8};
     const f64 yrf[8] = {3.1, 4.9, 7.2, 8.8, 11.1, 13.0, 14.9, 100.0};
     f64 rfb[2]{};
-    (void)st::robustfit(MatRef<f64>(xrf, 8, 2), yrf, st::RobustWeight::Bisquare,
-                        Limits<f64>::quiet_nan(), rfb);
+    keel::discard(st::robustfit(MatRef<f64>(xrf, 8, 2), yrf, st::RobustWeight::Bisquare,
+                        Limits<f64>::quiet_nan(), rfb));
     print_vec("ROBUSTFIT_BISQ", rfb);
 
     const f64 xcc[16] = {1, 2, 3, 4, 5, 6, 7, 8, 2, 1, 5, 3, 7, 4, 8, 6};
     const f64 ycc[16] = {2, 4, 6, 8, 10, 12, 14, 16, 1, 3, 2, 5, 4, 7, 6, 9};
     f64 cca[4]{}, ccb[4]{}, ccr[2]{};
-    (void)st::canoncorr(MatRef<f64>(xcc, 8, 2), MatRef<f64>(ycc, 8, 2), MutMatRef<f64>(cca, 2, 2),
-                        MutMatRef<f64>(ccb, 2, 2), ccr);
+    keel::discard(st::canoncorr(MatRef<f64>(xcc, 8, 2), MatRef<f64>(ycc, 8, 2), MutMatRef<f64>(cca, 2, 2),
+                        MutMatRef<f64>(ccb, 2, 2), ccr));
     print_vec("CANONCORR_R", ccr);
     print_vec("CANONCORR_A", cca);
 
@@ -1464,7 +1465,7 @@ void dump_reference() {
     print_vec("CORR_PVALS", cpv);
 
     f64 hnet[8]{};
-    (void)st::halton_net(1, 0, false, MutMatRef<f64>(hnet, 4, 2));
+    keel::discard(st::halton_net(1, 0, false, MutMatRef<f64>(hnet, 4, 2)));
     print_vec("HALTON", hnet);
 }
 

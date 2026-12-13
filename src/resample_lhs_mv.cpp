@@ -684,7 +684,7 @@ Error mvtrnd_sample(MatRef<f64> corr, f64 df, usize cases, RngStreams rng, MutMa
 
 Error mnrnd_sample(MatRef<f64> p_mat, usize n_trials, usize cases, RngStreams rng,
                    MutMatRef<f64> out_r, Allocator* alloc) {
-    (void)alloc;
+    keel::unused(alloc);
     if (p_mat.empty()) {
         return Error{ErrorCode::InvalidArgument};
     }
@@ -1820,7 +1820,7 @@ Error cvpartition_assign(ArrayRef<i32> group_ids_0based, usize n_groups, CvParti
 
 Error cvpartition_repartition(ArrayRef<i32> old_fold_ids, CvPartitionKind kind, usize num_test_sets,
                               RngStreams rng, MutArrayRef<i32> new_fold_ids, Allocator* alloc) {
-    (void)num_test_sets;
+    keel::unused(num_test_sets);
     const usize n_obs = old_fold_ids.size();
     if (n_obs == 0u || new_fold_ids.size() < n_obs) {
         return Error{ErrorCode::InvalidArgument};

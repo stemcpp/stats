@@ -14,6 +14,7 @@
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/complex.h"
+#include "keel/core.h"
 #include "keel/linalg.h"
 #include "keel/math.h"
 #include "keel/ref.h"
@@ -916,7 +917,7 @@ Error nlparci_compute(ArrayRef<f64> beta, ArrayRef<f64> resid, MatRef<f64> j_or_
         const f64 sse = linalg::blas::dot(n, rc.data(), rc.data());
         const f64 mse = sse / as<f64>(n - p);
         Array<f64> inv_m(p * p, 0.0, sa);
-        (void)inv_jtj(jc.data(), n, p, inv_m.data(), sa);
+        keel::discard(inv_jtj(jc.data(), n, p, inv_m.data(), sa));
         for (usize j = 0u; j < p; ++j) se[j] = keel::sqrt(mse * inv_m[j + j * p]);
     }
 
@@ -946,7 +947,7 @@ Error nlpredci_delta(MatRef<f64> j_fit, MatRef<f64> j_query, ArrayRef<f64> resid
     const f64 mse = sse / as<f64>(n - p);
 
     Array<f64> inv_m(p * p, 0.0, sa);
-    (void)inv_jtj(j_fit.data(), n, p, inv_m.data(), sa);
+    keel::discard(inv_jtj(j_fit.data(), n, p, inv_m.data(), sa));
 
     Array<f64> jq_inv(m * p, 0.0, sa);
     linalg::blas::gemm(linalg::MatrixTranspose::NoTrans, linalg::MatrixTranspose::NoTrans, m, p, p,
@@ -1640,12 +1641,12 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
                     }
                     if (weighted) {
                         const ArrayRef<f64> wa_ref(wa.data(), m);
-                        (void)weighted_midranks(ArrayRef<f64>(xa.data(), m), wa_ref,
-                                                MutArrayRef<f64>(rx.data(), m), sa);
+                        keel::discard(weighted_midranks(ArrayRef<f64>(xa.data(), m), wa_ref,
+                                                MutArrayRef<f64>(rx.data(), m), sa));
                         const bool same_col = same_xy && (i == j);
                         if (!same_col) {
-                            (void)weighted_midranks(ArrayRef<f64>(yb.data(), m), wa_ref,
-                                                    MutArrayRef<f64>(ry.data(), m), sa);
+                            keel::discard(weighted_midranks(ArrayRef<f64>(yb.data(), m), wa_ref,
+                                                    MutArrayRef<f64>(ry.data(), m), sa));
                         }
                         const MatRef<f64> rx_m(ArrayRef<f64>(rx.data(), m), m, 1u);
                         const MatRef<f64> ry_m(ArrayRef<f64>(same_col ? rx.data() : ry.data(), m),
@@ -1677,16 +1678,16 @@ Error corr_weighted_matrix(MatRef<f64> x, MatRef<f64> y, bool same_xy, ArrayRef<
         if (weighted) {
             Array<f64> xr(nn * p1, 0.0, sa);
             for (usize c = 0u; c < p1; ++c) {
-                (void)weighted_midranks(ArrayRef<f64>(&xe(0u, c), nn), we,
-                                        MutArrayRef<f64>(xr.data() + c * nn, nn), sa);
+                keel::discard(weighted_midranks(ArrayRef<f64>(&xe(0u, c), nn), we,
+                                        MutArrayRef<f64>(xr.data() + c * nn, nn), sa));
             }
             Array<f64> yr(sa);
             const f64* yr_ptr = xr.data();
             if (!same_xy) {
                 yr.assign(nn * p2, 0.0);
                 for (usize c = 0u; c < p2; ++c) {
-                    (void)weighted_midranks(ArrayRef<f64>(&ye(0u, c), nn), we,
-                                            MutArrayRef<f64>(yr.data() + c * nn, nn), sa);
+                    keel::discard(weighted_midranks(ArrayRef<f64>(&ye(0u, c), nn), we,
+                                            MutArrayRef<f64>(yr.data() + c * nn, nn), sa));
                 }
                 yr_ptr = yr.data();
             }

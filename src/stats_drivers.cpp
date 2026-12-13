@@ -2,6 +2,7 @@
 
 #include "keel/algo.h"
 #include "keel/arena.h"
+#include "keel/core.h"
 #include "keel/math.h"
 
 using namespace keel;
@@ -1027,7 +1028,7 @@ Error fillmissing_series_run(
         else if (method_code == 3) fm = FillMissingMethod::Next;
         else if (method_code == 4) fm = FillMissingMethod::Nearest;
         ArrayRef<f64> sp_arg = sp_ptr ? s_vec.as_ref() : ArrayRef<f64>{};
-        (void)fill_missing_1d(work.as_mut_ref(), fm, 0.0, sp_arg, alloc);
+        keel::discard(fill_missing_1d(work.as_mut_ref(), fm, 0.0, sp_arg, alloc));
     };
 
     for (usize k = 0; k < n_runs; ++k) {
