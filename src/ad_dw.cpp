@@ -125,9 +125,51 @@ f64 imhof_p_left(ArrayRef<f64> h) noexcept {
     return clamp(0.5 - integral / kPi, 0.0, 1.0);
 }
 
+struct AdTablePt {
+    f64 stat;
+    f64 p;
+};
+
+f64 ad_table_p(f64 stat_star, const AdTablePt* tbl, usize count) noexcept {
+    if (stat_star <= tbl[0].stat) return tbl[0].p;
+    for (usize k = 1; k < count; ++k) {
+        if (stat_star <= tbl[k].stat) {
+            const f64 frac = (stat_star - tbl[k - 1].stat) / (tbl[k].stat - tbl[k - 1].stat);
+            return keel::exp(keel::log(tbl[k - 1].p) +
+                             frac * (keel::log(tbl[k].p) - keel::log(tbl[k - 1].p)));
+        }
+    }
+    return tbl[count - 1].p;
+}
+
+f64 ad_table_cv(f64 alpha, const AdTablePt* tbl, usize count) noexcept {
+    if (alpha >= tbl[0].p) return tbl[0].stat;
+    const f64 la = keel::log(alpha);
+    for (usize k = 1; k < count; ++k) {
+        if (alpha >= tbl[k].p) {
+            const f64 lp_hi = keel::log(tbl[k - 1].p);
+            const f64 lp_lo = keel::log(tbl[k].p);
+            const f64 frac = (lp_hi - la) / (lp_hi - lp_lo);
+            return tbl[k - 1].stat + frac * (tbl[k].stat - tbl[k - 1].stat);
+        }
+    }
+    return tbl[count - 1].stat;
+}
+
+template <typename Fn>
+f64 ad_sum_from_log_cdf(usize n, Fn&& log_cdf_pair) noexcept {
+    f64 sum = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        const auto [ln_lo, ln_hi] = log_cdf_pair(i, n - 1 - i);
+        sum += (2.0 * as<f64>(i) + 1.0) * (ln_lo + ln_hi);
+    }
+    const f64 nf = as<f64>(n);
+    return -nf - sum / nf;
+}
+
 } // namespace
 
-Result<AdTestResult> adtest(ArrayRef<f64> x, f64 alpha, Allocator* alloc) {
+Result<AdTestResult> adtest(ArrayRef<f64> x, f64 alpha, Allocator* alloc, GofDist dist) {
     if (!(alpha > 0.0) || !(alpha < 1.0)) return Error{ErrorCode::InvalidArgument};
 
     ArenaTemp scratch = get_scratch(alloc);
@@ -141,41 +183,105 @@ Result<AdTestResult> adtest(ArrayRef<f64> x, f64 alpha, Allocator* alloc) {
     const usize n = v.size();
     if (n < 4) return Error{ErrorCode::InvalidArgument};
 
-    f64 m = 0.0;
-    for (usize i = 0; i < n; ++i) m += v[i];
-    m /= as<f64>(n);
-
-    f64 s2 = 0.0;
-    for (usize i = 0; i < n; ++i) {
-        const f64 d = v[i] - m;
-        s2 += d * d;
+    if (dist == GofDist::Lognormal || dist == GofDist::Weibull) {
+        for (usize i = 0; i < n; ++i) {
+            if (!(v[i] > 0.0)) return Error{ErrorCode::InvalidArgument};
+            v[i] = keel::log(v[i]);
+        }
+        dist = (dist == GofDist::Lognormal) ? GofDist::Normal : GofDist::ExtremeValue;
     }
-    s2 /= as<f64>(n - 1);
-    const f64 sd = keel::sqrt(s2);
-    if (!(sd > 0.0)) return Error{ErrorCode::Singular};
 
-    for (usize i = 0; i < n; ++i) v[i] = (v[i] - m) / sd;
+    const f64 nf = as<f64>(n);
+    AdTestResult out{};
+
+    if (dist == GofDist::Normal) {
+        f64 m = 0.0;
+        for (usize i = 0; i < n; ++i) m += v[i];
+        m /= nf;
+        f64 s2 = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            const f64 d = v[i] - m;
+            s2 += d * d;
+        }
+        s2 /= as<f64>(n - 1);
+        const f64 sd = keel::sqrt(s2);
+        if (!(sd > 0.0)) return Error{ErrorCode::Singular};
+
+        for (usize i = 0; i < n; ++i) v[i] = (v[i] - m) / sd;
+        keel::sort(v);
+
+        const f64 a2 = ad_sum_from_log_cdf(n, [&](usize ilo, usize ihi) noexcept {
+            const f64 phi_lo = norm_cdf(v[ilo], 0.0, 1.0);
+            const f64 surv_hi = norm_cdf(-v[ihi], 0.0, 1.0);
+            struct Pair { f64 a; f64 b; };
+            return Pair{keel::log(max(phi_lo, 1e-300)), keel::log(max(surv_hi, 1e-300))};
+        });
+        const f64 mod = 1.0 + 0.75 / nf + 2.25 / (nf * nf);
+        const f64 a2star = a2 * mod;
+        const f64 p = ad_pvalue_estimated_params(a2star);
+        out.h = (p < alpha) ? 1 : 0;
+        out.p = p;
+        out.adstat = a2;
+        out.cv = ad_critical_value(alpha) / mod;
+        return out;
+    }
+
+    if (dist == GofDist::Exponential) {
+        f64 m = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            if (v[i] < 0.0) return Error{ErrorCode::InvalidArgument};
+            m += v[i];
+        }
+        m /= nf;
+        if (!(m > 0.0)) return Error{ErrorCode::Singular};
+        keel::sort(v);
+
+        const f64 a2 = ad_sum_from_log_cdf(n, [&](usize ilo, usize ihi) noexcept {
+            const f64 cdf_lo = -keel::expm1(-v[ilo] / m);
+            struct Pair { f64 a; f64 b; };
+            return Pair{keel::log(max(cdf_lo, 1e-300)), -v[ihi] / m};
+        });
+        const f64 mod = 1.0 + 0.6 / nf;
+        static constexpr AdTablePt kExpTbl[] = {
+            {0.35, 0.75},   {0.50, 0.50},  {0.736, 0.25}, {0.816, 0.20},
+            {0.916, 0.15},  {1.062, 0.10}, {1.321, 0.05}, {1.591, 0.025},
+            {1.959, 0.01},  {2.244, 0.005}, {2.534, 0.0025}, {4.50, 1e-5},
+        };
+        constexpr usize kExpLen = sizeof(kExpTbl) / sizeof(kExpTbl[0]);
+        const f64 p = clamp(ad_table_p(a2 * mod, kExpTbl, kExpLen), 0.0, 1.0);
+        out.h = (p < alpha) ? 1 : 0;
+        out.p = p;
+        out.adstat = a2;
+        out.cv = ad_table_cv(alpha, kExpTbl, kExpLen) / mod;
+        return out;
+    }
+
+    // GofDist::ExtremeValue
+    const auto fit = evfit(v.as_ref(), {}, {}, 0.05, false);
+    if (!fit) return fit.error();
+    const f64 mu = fit.value().p1;
+    const f64 sig = fit.value().p2;
+    if (!(sig > 0.0) || !is_finite(mu) || !is_finite(sig)) return Error{ErrorCode::Singular};
     keel::sort(v);
 
-    f64 sum = 0.0;
-    for (usize i = 0; i < n; ++i) {
-        // Use Phi(-z) == 1 - Phi(z) via erfc to avoid catastrophic tail cancellation.
-        const f64 phi_lo = norm_cdf(v[i], 0.0, 1.0);
-        const f64 surv_hi = norm_cdf(-v[n - 1 - i], 0.0, 1.0);
-        const f64 ln_lo = keel::log(max(phi_lo, 1e-300));
-        const f64 ln_hi = keel::log(max(surv_hi, 1e-300));
-        sum += (2.0 * as<f64>(i) + 1.0) * (ln_lo + ln_hi);
-    }
-    const f64 nf = as<f64>(n);
-    const f64 a2 = -nf - sum / nf;
-    const f64 a2star = a2 * (1.0 + 0.75 / nf + 2.25 / (nf * nf));
-    const f64 p = ad_pvalue_estimated_params(a2star);
-
-    AdTestResult out{};
+    const f64 a2 = ad_sum_from_log_cdf(n, [&](usize ilo, usize ihi) noexcept {
+        const f64 zlo = clamp((v[ilo] - mu) / sig, -700.0, 700.0);
+        const f64 zhi = clamp((v[ihi] - mu) / sig, -700.0, 700.0);
+        const f64 cdf_lo = -keel::expm1(-keel::exp(zlo));
+        struct Pair { f64 a; f64 b; };
+        return Pair{keel::log(max(cdf_lo, 1e-300)), -keel::exp(zhi)};
+    });
+    const f64 mod = 1.0 + 0.2 / keel::sqrt(nf);
+    static constexpr AdTablePt kEvTbl[] = {
+        {0.20, 0.90}, {0.35, 0.50}, {0.474, 0.25}, {0.637, 0.10},
+        {0.757, 0.05}, {0.877, 0.025}, {1.038, 0.01}, {1.30, 0.002}, {2.00, 1e-5},
+    };
+    constexpr usize kEvLen = sizeof(kEvTbl) / sizeof(kEvTbl[0]);
+    const f64 p = clamp(ad_table_p(a2 * mod, kEvTbl, kEvLen), 0.0, 1.0);
     out.h = (p < alpha) ? 1 : 0;
     out.p = p;
-    out.adstat = a2star;
-    out.cv = ad_critical_value(alpha);
+    out.adstat = a2;
+    out.cv = ad_table_cv(alpha, kEvTbl, kEvLen) / mod;
     return out;
 }
 

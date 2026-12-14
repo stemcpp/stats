@@ -1688,8 +1688,11 @@ Result<RankTestResult> ansaribradley(ArrayRef<f64> x, ArrayRef<f64> y, f64 alpha
     return RankTestResult{p_val, (p_val < alpha) ? 1 : 0, w_stat, w_star};
 }
 
-Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha, Allocator* alloc) {
+Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha, Allocator* alloc, GofDist dist) {
     if (!(alpha > 0.0 && alpha < 1.0)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (dist == GofDist::Weibull || dist == GofDist::Lognormal) {
         return Error{ErrorCode::InvalidArgument};
     }
 
@@ -1707,73 +1710,107 @@ Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha, Allocator* alloc
     }
     sort(xs.as_mut_ref());
 
-    f64 mean_v = 0.0;
-    f64 var_v = 0.0;
-    keel::discard(sample_mean_var(xs.as_ref(), mean_v, var_v));
-    const f64 sd = keel::sqrt(var_v);
-    if (!(sd > 0.0) || !is_finite(sd)) {
-        return Error{ErrorCode::Singular};
-    }
-
-    f64 d_stat = 0.0;
     const f64 dn = as<f64>(n);
-    for (usize i = 0; i < n; ++i) {
-        const f64 z = (xs[i] - mean_v) / sd;
-        const f64 f_val = 0.5 * (1.0 + stem::specfun::erf(z * kInvSqrt2));
-        const f64 f_lo = as<f64>(i) / dn;
-        const f64 f_hi = as<f64>(i + 1) / dn;
-        d_stat = max(d_stat, max(keel::abs(f_val - f_lo), keel::abs(f_val - f_hi)));
-    }
-
     const f64 sqn = keel::sqrt(dn);
-    const f64 scale = sqn - 0.01 + 0.85 / sqn;
-    const f64 d_star = d_stat * scale;
 
-    auto stephens_p = [](f64 ds) noexcept -> f64 {
-        if (ds < 0.474) {
-            return 0.50;
+    auto ks_max = [&](auto&& cdf_fn) noexcept -> f64 {
+        f64 d = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            const f64 f_val = cdf_fn(xs[i]);
+            const f64 f_lo = as<f64>(i) / dn;
+            const f64 f_hi = as<f64>(i + 1) / dn;
+            d = max(d, max(keel::abs(f_val - f_lo), keel::abs(f_val - f_hi)));
         }
-        struct Pt {
-            f64 ds;
-            f64 p;
-        };
-        static constexpr Pt kTbl[8] = {
-            {0.474, 0.50}, {0.741, 0.20}, {0.775, 0.15}, {0.819, 0.10},
-            {0.895, 0.05}, {1.035, 0.01}, {1.50, 1e-4},  {2.00, 1e-7},
-        };
-        for (usize k = 1; k < 8; ++k) {
-            if (ds <= kTbl[k].ds) {
-                const f64 frac = (ds - kTbl[k - 1].ds) / (kTbl[k].ds - kTbl[k - 1].ds);
-                const f64 lp = keel::log(kTbl[k - 1].p) + frac * (keel::log(kTbl[k].p) - keel::log(kTbl[k - 1].p));
-                return keel::exp(lp);
+        return d;
+    };
+
+    struct LilliePt {
+        f64 ds;
+        f64 p;
+    };
+    auto interp_p = [](f64 ds, const LilliePt* tbl, usize count) noexcept -> f64 {
+        if (ds <= tbl[0].ds) return tbl[0].p;
+        for (usize k = 1; k < count; ++k) {
+            if (ds <= tbl[k].ds) {
+                const f64 frac = (ds - tbl[k - 1].ds) / (tbl[k].ds - tbl[k - 1].ds);
+                return keel::exp(keel::log(tbl[k - 1].p) +
+                                 frac * (keel::log(tbl[k].p) - keel::log(tbl[k - 1].p)));
             }
         }
         return 1e-10;
     };
-
-    auto stephens_cv = [](f64 a) noexcept -> f64 {
-        struct Pt {
-            f64 a;
-            f64 ds;
-        };
-        static constexpr Pt kTbl[6] = {
-            {0.50, 0.474}, {0.20, 0.741}, {0.15, 0.775},
-            {0.10, 0.819}, {0.05, 0.895}, {0.01, 1.035},
-        };
-        if (a >= kTbl[0].a) {
-            return kTbl[0].ds;
-        }
-        for (usize k = 1; k < 6; ++k) {
-            if (a >= kTbl[k].a) {
-                const f64 frac = (a - kTbl[k - 1].a) / (kTbl[k].a - kTbl[k - 1].a);
-                return kTbl[k - 1].ds + frac * (kTbl[k].ds - kTbl[k - 1].ds);
+    auto interp_cv = [](f64 a, const LilliePt* tbl, usize count) noexcept -> f64 {
+        if (a >= tbl[0].p) return tbl[0].ds;
+        for (usize k = 1; k < count; ++k) {
+            if (a >= tbl[k].p) {
+                const f64 frac = (a - tbl[k - 1].p) / (tbl[k].p - tbl[k - 1].p);
+                return tbl[k - 1].ds + frac * (tbl[k].ds - tbl[k - 1].ds);
             }
         }
-        return kTbl[5].ds;
+        return tbl[count - 1].ds;
     };
 
-    const f64 p_val = clamp(stephens_p(d_star), 1e-10, 0.5);
-    const f64 d_crit = stephens_cv(alpha) / scale;
+    if (dist == GofDist::Normal) {
+        f64 mean_v = 0.0;
+        f64 var_v = 0.0;
+        keel::discard(sample_mean_var(xs.as_ref(), mean_v, var_v));
+        const f64 sd = keel::sqrt(var_v);
+        if (!(sd > 0.0) || !is_finite(sd)) {
+            return Error{ErrorCode::Singular};
+        }
+        const f64 d_stat = ks_max([&](f64 v) noexcept {
+            return 0.5 * (1.0 + stem::specfun::erf(((v - mean_v) / sd) * kInvSqrt2));
+        });
+        const f64 scale = sqn - 0.01 + 0.85 / sqn;
+        static constexpr LilliePt kNormTbl[] = {
+            {0.474, 0.50}, {0.741, 0.20}, {0.775, 0.15}, {0.819, 0.10},
+            {0.895, 0.05}, {1.035, 0.01}, {1.50, 1e-4},  {2.00, 1e-7},
+        };
+        const f64 p_val = clamp(interp_p(d_stat * scale, kNormTbl, 8), 1e-10, 0.5);
+        const f64 d_crit = interp_cv(alpha, kNormTbl, 6) / scale;
+        return LillieTestResult{(d_stat > d_crit) ? 1 : 0, p_val, d_stat, d_crit};
+    }
+
+    if (dist == GofDist::Exponential) {
+        f64 mean_v = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            if (xs[i] < 0.0) return Error{ErrorCode::InvalidArgument};
+            mean_v += xs[i];
+        }
+        mean_v /= dn;
+        if (!(mean_v > 0.0) || !is_finite(mean_v)) {
+            return Error{ErrorCode::Singular};
+        }
+        const f64 d_stat = ks_max([&](f64 v) noexcept { return -keel::expm1(-v / mean_v); });
+        const f64 scale = sqn + 0.26 + 0.5 / sqn;
+        static constexpr LilliePt kExpTbl[] = {
+            {0.55, 0.50},  {0.86, 0.20},  {0.926, 0.15}, {0.990, 0.10},
+            {1.094, 0.05}, {1.190, 0.025}, {1.308, 0.01}, {1.80, 1e-4},
+        };
+        const f64 d_star = (d_stat - 0.2 / dn) * scale;
+        const f64 p_val = clamp(interp_p(d_star, kExpTbl, 8), 1e-10, 0.5);
+        const f64 d_crit = interp_cv(alpha, kExpTbl, 7) / scale + 0.2 / dn;
+        return LillieTestResult{(d_stat > d_crit) ? 1 : 0, p_val, d_stat, d_crit};
+    }
+
+    // GofDist::ExtremeValue
+    const auto fit = evfit(xs.as_ref(), {}, {}, 0.05, false);
+    if (!fit) return fit.error();
+    const f64 mu = fit.value().p1;
+    const f64 sig = fit.value().p2;
+    if (!(sig > 0.0) || !is_finite(mu) || !is_finite(sig)) {
+        return Error{ErrorCode::Singular};
+    }
+    const f64 d_stat = ks_max([&](f64 v) noexcept {
+        return -keel::expm1(-keel::exp(clamp((v - mu) / sig, -700.0, 700.0)));
+    });
+    const f64 scale = sqn / (1.0 - 0.18 / sqn);
+    static constexpr LilliePt kEvTbl[] = {
+        {0.50, 0.50},  {0.736, 0.20}, {0.803, 0.10}, {0.874, 0.05},
+        {0.939, 0.025}, {1.007, 0.01}, {1.40, 1e-4},
+    };
+    const f64 p_val = clamp(interp_p(d_stat * scale, kEvTbl, 7), 1e-10, 0.5);
+    const f64 d_crit = interp_cv(alpha, kEvTbl, 6) / scale;
     return LillieTestResult{(d_stat > d_crit) ? 1 : 0, p_val, d_stat, d_crit};
 }
 

@@ -628,6 +628,14 @@ struct PamStepResult {
 // Hypothesis Tests (Anderson-Darling Normality & Durbin-Watson Autocorrelation)
 // ============================================================================
 
+enum class GofDist : u8 {
+    Normal = 0,
+    Exponential,
+    ExtremeValue,
+    Weibull,
+    Lognormal,
+};
+
 struct AdTestResult {
     i32 h = 0;
     f64 p = 0.0;
@@ -635,9 +643,10 @@ struct AdTestResult {
     f64 cv = 0.752;
 };
 
-/// Anderson-Darling test for normality (parameters estimated, NaNs dropped).
+/// Anderson-Darling test for goodness-of-fit (parameters estimated, NaNs dropped).
 [[nodiscard]] Result<AdTestResult> adtest(ArrayRef<f64> x, f64 alpha = 0.05,
-                                          Allocator* alloc = nullptr);
+                                          Allocator* alloc = nullptr,
+                                          GofDist dist = GofDist::Normal);
 
 struct DwTestResult {
     f64 dw = 0.0;
@@ -893,7 +902,8 @@ struct LillieTestResult {
                                                    Allocator* alloc = nullptr,
                                                    RankMethod method = RankMethod::Auto);
 [[nodiscard]] Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha = 0.05,
-                                                  Allocator* alloc = nullptr);
+                                                  Allocator* alloc = nullptr,
+                                                  GofDist dist = GofDist::Normal);
 
 // ============================================================================
 // Distribution MLE Fitters & Wald Confidence Intervals
