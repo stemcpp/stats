@@ -2216,29 +2216,30 @@ Error parcorr_1d(ArrayRef<f64> y, usize k_lags, MutArrayRef<f64> out_pacf, Alloc
     out_pacf[0] = 1.0;
     ArenaTemp scratch = get_scratch(alloc);
     Allocator* const sa = scratch.allocator();
-    Array<f64> xr(sa);
-    Array<f64> a_mat(sa);
-    Array<f64> bb(sa);
+    Array<f64> x_mat(sa);
+    Array<f64> rhs(sa);
+    Array<f64> beta(sa);
 
     for (usize k = 1u; k <= k_lags; ++k) {
-        if (n <= k) {
+        if (n <= 2u * k) {
             out_pacf[k] = 0.0;
             continue;
         }
+        const usize rows = n - k;
         const usize p = k + 1u;
-        if (mul_overflows(p, p)) return Error{ErrorCode::InvalidArgument};
-        a_mat.assign(p * p, 0.0);
-        bb.assign(p, 0.0);
-        xr.assign(p, 0.0);
-        for (usize t = k; t < n; ++t) {
-            xr[0] = 1.0;
-            for (usize j = 1u; j <= k; ++j) xr[j] = y[t - j];
-            for (usize r = 0u; r < p; ++r) {
-                bb[r] += xr[r] * y[t];
-                for (usize c = 0u; c < p; ++c) a_mat[r * p + c] += xr[r] * xr[c];
-            }
+        if (mul_overflows(rows, p)) return Error{ErrorCode::InvalidArgument};
+        x_mat.assign(rows * p, 0.0);
+        rhs.assign(rows, 0.0);
+        beta.assign(p, 0.0);
+        for (usize r = 0u; r < rows; ++r) {
+            const usize t = k + r;
+            x_mat[r] = 1.0;
+            for (usize j = 1u; j <= k; ++j) x_mat[r + j * rows] = y[t - j];
+            rhs[r] = y[t];
         }
-        out_pacf[k] = solve_dense_row(a_mat.data(), bb.data(), p) ? bb[p - 1u] : 0.0;
+        const Error err = linalg::lstsq(MatRef<f64>(x_mat.as_ref(), rows, p), rhs.as_ref(),
+                                        beta.as_mut_ref(), sa);
+        out_pacf[k] = err.is_ok() ? beta[p - 1u] : 0.0;
     }
     return Error::ok();
 }

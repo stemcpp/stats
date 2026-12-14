@@ -310,7 +310,7 @@ Error mnpdf_rows(MatRef<f64> x, MatRef<f64> p, MutArrayRef<f64> out) noexcept {
 // Covariance Factorization & Multivariate CDFs (cholcov, corrcov, mvncdf, mvtcdf)
 // ============================================================================
 
-Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc) {
+Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc, bool allow_psd) {
     if (sigma.rows() != sigma.cols()) {
         return Error{ErrorCode::InvalidArgument};
     }
@@ -354,11 +354,19 @@ Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc) {
 
     // 1. Try positive-definite upper Cholesky R'*R = sigma.
     Array<f64> chol_buf(n * n, 0.0, sa);
-    if (linalg::cholesky_upper(sigma, MutMatRef<f64>(chol_buf.as_mut_ref(), n, n)).is_ok()) {
+    const usize pd_fail = linalg::cholesky_upper_checked(
+        sigma, MutMatRef<f64>(chol_buf.as_mut_ref(), n, n));
+    if (pd_fail == 0u) {
         out.t = Array<f64>(chol_buf.as_ref(), alloc);
         out.rows = n;
         out.cols = n;
         out.non_pd_count = 0;
+        return out;
+    }
+    if (!allow_psd) {
+        out.non_pd_count = pd_fail;
+        out.rows = 0;
+        out.cols = 0;
         return out;
     }
 

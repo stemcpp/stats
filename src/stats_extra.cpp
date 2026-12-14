@@ -32,6 +32,8 @@ inline f64 rank_tail_from_lu(CorrTail tail, f64 lower, f64 upper) noexcept {
 }
 
 f64 as89_upper(f64 d_stat, usize n, f64 n3c) noexcept {
+    if (d_stat <= 0.0) return 1.0;
+    if (d_stat >= n3c) return 0.0;
     static constexpr f64 c[12] = {0.2274, 0.2531, 0.1745, 0.0758, 0.1033, 0.3932,
                                   0.0879, 0.0151, 0.0072, 0.0831, 0.0131, 0.00046};
     const f64 nd = as<f64>(n);

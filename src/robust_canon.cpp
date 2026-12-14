@@ -637,6 +637,52 @@ Error robustcov(MatRef<f64> x, MutMatRef<f64> out_sigma, MutArrayRef<f64> out_mu
 // Partial Correlation (partialcorri) & Canonical Correlation (canoncorr)
 // ============================================================================
 
+namespace {
+
+f64 centered_ss(const f64* x, usize m) noexcept {
+    if (m == 0) return 0.0;
+    f64 mx = 0.0;
+    for (usize k = 0; k < m; ++k) mx += x[k];
+    mx /= as<f64>(m);
+    f64 ss = 0.0;
+    for (usize k = 0; k < m; ++k) {
+        const f64 d = x[k] - mx;
+        ss += d * d;
+    }
+    return ss;
+}
+
+f64 pearson_on_residuals(const f64* a, const f64* b, usize m, f64 orig_saa, f64 orig_sbb,
+                         usize p_ctrl) noexcept {
+    if (m == 0) return Limits<f64>::quiet_nan();
+    f64 ma = 0.0;
+    f64 mb = 0.0;
+    for (usize k = 0; k < m; ++k) {
+        ma += a[k];
+        mb += b[k];
+    }
+    ma /= as<f64>(m);
+    mb /= as<f64>(m);
+    f64 sab = 0.0;
+    f64 saa = 0.0;
+    f64 sbb = 0.0;
+    for (usize k = 0; k < m; ++k) {
+        const f64 da = a[k] - ma;
+        const f64 db = b[k] - mb;
+        sab += da * db;
+        saa += da * da;
+        sbb += db * db;
+    }
+    const f64 tol_rel = as<f64>(max(m, p_ctrl)) * 64.0 * Limits<f64>::kEpsilon;
+    const f64 tol2 = tol_rel * tol_rel;
+    if (orig_saa <= 0.0 || orig_sbb <= 0.0 || saa <= tol2 * orig_saa || sbb <= tol2 * orig_sbb) {
+        return Limits<f64>::quiet_nan();
+    }
+    return clamp(sab / keel::sqrt(saa * sbb), -1.0, 1.0);
+}
+
+} // namespace
+
 Error partialcorri(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> out_r,
                    Allocator* alloc) {
     if (x.empty() || y.empty()) {
@@ -691,42 +737,16 @@ Error partialcorri(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> o
 
         residualise_col(c_mat.data(), n, p_ctrl, mm.data(), x.data() + j * n, x_res.data(),
                         scratch.allocator());
+        const f64 orig_sx = centered_ss(x.data() + j * n, n);
         for (usize i = 0; i < py; ++i) {
             residualise_col(c_mat.data(), n, p_ctrl, mm.data(), y.data() + i * n, y_res.data(),
                             scratch.allocator());
-            out_r(j, i) = pearson_centered(x_res.data(), y_res.data(), n);
+            const f64 orig_sy = centered_ss(y.data() + i * n, n);
+            out_r(j, i) = pearson_on_residuals(x_res.data(), y_res.data(), n, orig_sx, orig_sy, p_ctrl);
         }
     }
     return Error::ok();
 }
-
-namespace {
-
-f64 pearson_on_residuals(const f64* a, const f64* b, usize m) noexcept {
-    if (m == 0) return Limits<f64>::quiet_nan();
-    f64 ma = 0.0;
-    f64 mb = 0.0;
-    for (usize k = 0; k < m; ++k) {
-        ma += a[k];
-        mb += b[k];
-    }
-    ma /= as<f64>(m);
-    mb /= as<f64>(m);
-    f64 sab = 0.0;
-    f64 saa = 0.0;
-    f64 sbb = 0.0;
-    for (usize k = 0; k < m; ++k) {
-        const f64 da = a[k] - ma;
-        const f64 db = b[k] - mb;
-        sab += da * db;
-        saa += da * da;
-        sbb += db * db;
-    }
-    if (saa <= 0.0 || sbb <= 0.0) return Limits<f64>::quiet_nan();
-    return sab / keel::sqrt(saa * sbb);
-}
-
-} // namespace
 
 Error partialcorr_xyz(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> out_r,
                       Allocator* alloc) {
@@ -770,17 +790,22 @@ Error partialcorr_xyz(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64
 
     Array<f64> x_res(m * px, 0.0, sa);
     Array<f64> y_res(m * py, 0.0, sa);
+    Array<f64> orig_sx(px, 0.0, sa);
+    Array<f64> orig_sy(py, 0.0, sa);
     for (usize col = 0; col < px; ++col) {
+        orig_sx[col] = centered_ss(x.data() + col * m, m);
         residualise_col(zf.data(), m, pz1, mm.data(), x.data() + col * m,
                         x_res.data() + col * m, sa);
     }
     for (usize col = 0; col < py; ++col) {
+        orig_sy[col] = centered_ss(y.data() + col * m, m);
         residualise_col(zf.data(), m, pz1, mm.data(), y.data() + col * m,
                         y_res.data() + col * m, sa);
     }
     for (usize j = 0; j < py; ++j) {
         for (usize i = 0; i < px; ++i) {
-            out_r(i, j) = pearson_on_residuals(x_res.data() + i * m, y_res.data() + j * m, m);
+            out_r(i, j) = pearson_on_residuals(x_res.data() + i * m, y_res.data() + j * m, m,
+                                               orig_sx[i], orig_sy[j], pz1);
         }
     }
     return Error::ok();
@@ -801,6 +826,37 @@ Error partialcorr_xx(MatRef<f64> x, MutMatRef<f64> out_r, Allocator* alloc) {
 
     ArenaTemp scratch = get_scratch(alloc);
     Allocator* const sa = scratch.allocator();
+    Array<f64> orig_s(p, 0.0, sa);
+    for (usize i = 0; i < p; ++i) orig_s[i] = centered_ss(x.data() + i * m, m);
+
+    // Check diagonal collinearity: regress x(:,i) on intercept + all other columns.
+    {
+        const usize p_all = p;
+        Array<f64> c_all(m * p_all, 0.0, sa);
+        Array<f64> mm_all(p_all * p_all, 0.0, sa);
+        Array<f64> ri_all(m, 0.0, sa);
+        for (usize i = 0; i < p; ++i) {
+            for (usize k = 0; k < m; ++k) c_all[k] = 1.0;
+            usize cidx = 1u;
+            for (usize k = 0; k < p; ++k) {
+                if (k == i) continue;
+                for (usize r = 0; r < m; ++r) c_all[r + cidx * m] = x(r, k);
+                ++cidx;
+            }
+            fill(mm_all.begin(), mm_all.end(), 0.0);
+            for (usize a = 0; a < p_all; ++a) {
+                for (usize b = 0; b < p_all; ++b) {
+                    f64 s = 0.0;
+                    for (usize k = 0; k < m; ++k) s += c_all[k + a * m] * c_all[k + b * m];
+                    mm_all[a + b * p_all] = s;
+                }
+            }
+            residualise_col(c_all.data(), m, p_all, mm_all.data(), x.data() + i * m, ri_all.data(), sa);
+            const f64 vdiag = pearson_on_residuals(ri_all.data(), ri_all.data(), m, orig_s[i], orig_s[i], p_all);
+            out_r(i, i) = is_nan(vdiag) ? Limits<f64>::quiet_nan() : 1.0;
+        }
+    }
+
     const usize pc = p - 1u;
     Array<f64> c_mat(m * pc, 0.0, sa);
     Array<f64> mm(pc * pc, 0.0, sa);
@@ -831,7 +887,7 @@ Error partialcorr_xx(MatRef<f64> x, MutMatRef<f64> out_r, Allocator* alloc) {
             }
             residualise_col(c_mat.data(), m, pc, mm.data(), x.data() + i * m, ri.data(), sa);
             residualise_col(c_mat.data(), m, pc, mm.data(), x.data() + j * m, rj.data(), sa);
-            const f64 rij = pearson_on_residuals(ri.data(), rj.data(), m);
+            const f64 rij = pearson_on_residuals(ri.data(), rj.data(), m, orig_s[i], orig_s[j], pc);
             out_r(i, j) = rij;
             out_r(j, i) = rij;
         }
@@ -950,8 +1006,9 @@ Error corr_xy_matrix(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_r, Allocat
     return Error::ok();
 }
 
-Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f64> out_b,
-                MutArrayRef<f64> out_r, Allocator* alloc) {
+Error canoncorr_ex(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f64> out_b,
+                    MutArrayRef<f64> out_r, MutMatRef<f64> out_u, MutMatRef<f64> out_v,
+                    CanonCorrStats* out_stats, Allocator* alloc) {
     const usize n = x.rows();
     const usize p = x.cols();
     const usize q = y.cols();
@@ -961,6 +1018,12 @@ Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f6
     const usize k = min(p, q);
     if (out_a.rows() != p || out_a.cols() != k || out_b.rows() != q || out_b.cols() != k ||
         out_r.size() < k) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_u.empty() && (out_u.rows() != n || out_u.cols() != k)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!out_v.empty() && (out_v.rows() != n || out_v.cols() != k)) {
         return Error{ErrorCode::InvalidArgument};
     }
 
@@ -1035,7 +1098,7 @@ Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f6
     solve_upper(rx.data(), n, u.data(), p, k, out_a.data());
     solve_upper(ry.data(), n, v.data(), q, k, out_b.data());
     // Scale canonical coefficients by sqrt(n - 1) so canonical variates U = Xc*A, V = Yc*B
-    // have unit sample variance (cov(U) = I, cov(V) = I), matching reference canoncorr.
+    // have unit sample variance (cov(U) = I, cov(V) = I).
     const f64 scale = keel::sqrt(as<f64>(n - 1));
     for (usize i = 0; i < p * k; ++i) {
         out_a.data()[i] *= scale;
@@ -1046,7 +1109,81 @@ Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f6
     for (usize i = 0; i < k; ++i) {
         out_r[i] = min(1.0, max(0.0, sval[i]));
     }
+    if (!out_u.empty()) {
+        for (usize col = 0; col < k; ++col) {
+            for (usize row = 0; row < n; ++row) {
+                f64 s = 0.0;
+                for (usize j = 0; j < p; ++j) s += xc[j * n + row] * out_a(j, col);
+                out_u(row, col) = s;
+            }
+        }
+    }
+    if (!out_v.empty()) {
+        for (usize col = 0; col < k; ++col) {
+            for (usize row = 0; row < n; ++row) {
+                f64 s = 0.0;
+                for (usize j = 0; j < q; ++j) s += yc[j * n + row] * out_b(j, col);
+                out_v(row, col) = s;
+            }
+        }
+    }
+    if (out_stats != nullptr) {
+        out_stats->wilks.resize(k);
+        out_stats->df1.resize(k);
+        out_stats->df2.resize(k);
+        out_stats->f_stat.resize(k);
+        out_stats->p_f.resize(k);
+        out_stats->chisq.resize(k);
+        out_stats->p_chisq.resize(k);
+        out_stats->dfe.resize(k);
+        out_stats->p.resize(k);
+
+        const f64 m_base = as<f64>(n - 1u) - 0.5 * as<f64>(p + q + 1u);
+        f64 lb_adj = 0.0;
+        for (usize i = 0; i < k; ++i) {
+            const usize pi = p - i;
+            const usize qi = q - i;
+            const f64 df1 = as<f64>(pi * qi);
+            f64 lam = 1.0;
+            for (usize j = i; j < k; ++j) {
+                const f64 rj = out_r[j];
+                lam *= max(0.0, 1.0 - rj * rj);
+            }
+            const f64 p2q2 = as<f64>(pi * pi + qi * qi);
+            const f64 s_rao = (p2q2 > 5.0)
+                ? keel::sqrt((as<f64>(pi * pi * qi * qi) - 4.0) / (p2q2 - 5.0))
+                : 1.0;
+            const f64 df2 = m_base * s_rao - 0.5 * df1 + 1.0;
+            const f64 lam1s = (lam > 0.0) ? keel::pow(lam, 1.0 / s_rao) : 0.0;
+            const f64 f_val = (lam1s > 0.0 && df1 > 0.0 && df2 > 0.0)
+                ? (((1.0 - lam1s) / lam1s) * (df2 / df1))
+                : Limits<f64>::infinity();
+            const f64 pf = (df1 > 0.0 && df2 > 0.0) ? clamp(1.0 - f_cdf(f_val, df1, df2), 0.0, 1.0) : 1.0;
+
+            const f64 m_lb = m_base + lb_adj;
+            const f64 chi = (lam > 0.0) ? max(0.0, -m_lb * keel::log(lam)) : Limits<f64>::infinity();
+            const f64 pc = (df1 > 0.0) ? clamp(1.0 - chi2_cdf(chi, df1), 0.0, 1.0) : 1.0;
+            if (out_r[i] > 0.0) {
+                lb_adj += 1.0 / (out_r[i] * out_r[i]) - 1.0;
+            }
+
+            out_stats->wilks[i] = lam;
+            out_stats->df1[i] = df1;
+            out_stats->df2[i] = df2;
+            out_stats->f_stat[i] = f_val;
+            out_stats->p_f[i] = pf;
+            out_stats->chisq[i] = chi;
+            out_stats->p_chisq[i] = pc;
+            out_stats->dfe[i] = df1;
+            out_stats->p[i] = pc;
+        }
+    }
     return Error::ok();
+}
+
+Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a, MutMatRef<f64> out_b,
+                MutArrayRef<f64> out_r, Allocator* alloc) {
+    return canoncorr_ex(x, y, out_a, out_b, out_r, {}, {}, nullptr, alloc);
 }
 
 // ============================================================================

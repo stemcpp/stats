@@ -549,10 +549,23 @@ struct GlmValOptions {
 /// PCA on `n x d` column-major `x`.
 /// Outputs: `out_coeff` (`d x d`), `out_score` (`n x d`, optional `{}`), `out_latent` (`d`),
 /// `out_tsq` (`n`, optional `{}`), `out_explained` (`d`, optional `{}`), `out_mu` (`d`, optional `{}`).
+/// PCA with options (`centered`, `num_components`, `var_weights`).
+struct PcaOptions {
+    bool centered = true;
+    usize num_components = 0; // 0 = all d
+    ArrayRef<f64> var_weights = {};
+};
+
 [[nodiscard]] Error pca(MatRef<f64> x, MutMatRef<f64> out_coeff, MutMatRef<f64> out_score,
                         MutArrayRef<f64> out_latent, MutArrayRef<f64> out_tsq = {},
                         MutArrayRef<f64> out_explained = {}, MutArrayRef<f64> out_mu = {},
                         Allocator* alloc = nullptr);
+
+[[nodiscard]] Error pca_ex(MatRef<f64> x, const PcaOptions& opts,
+                           MutMatRef<f64> out_coeff, MutMatRef<f64> out_score,
+                           MutArrayRef<f64> out_latent, MutArrayRef<f64> out_tsq = {},
+                           MutArrayRef<f64> out_explained = {}, MutArrayRef<f64> out_mu = {},
+                           Allocator* alloc = nullptr);
 
 /// PCA directly from a `d x d` column-major covariance matrix `c`.
 [[nodiscard]] Error pcacov(MatRef<f64> c, MutMatRef<f64> out_coeff, MutArrayRef<f64> out_latent,
@@ -567,18 +580,31 @@ enum class DiscrimType : u8 {
     DiagLinear,
     Quadratic,
     DiagQuadratic,
+    Mahalanobis,
 };
 
 struct LdaResult {
-    Array<f64> pred;      // n_samp
+    Array<f64> pred;            // n_samp
     f64 train_error = 0.0;
-    Array<f64> posterior; // n_samp x num_classes col-major
-    Array<f64> logp;      // n_samp
+    Array<f64> posterior;       // n_samp x num_classes col-major
+    Array<f64> logp;            // n_samp
     usize num_classes = 0;
+    Array<f64> class_labels;    // num_classes
+    Array<f64> class_means;     // d x num_classes col-major
+    Array<f64> class_log_prior; // num_classes
+    Array<f64> cov_inv;         // blocks * d * d col-major
+    Array<f64> log_det_cov;     // blocks
 
     LdaResult() noexcept = default;
     explicit LdaResult(Allocator* alloc) noexcept
-        : pred(alloc), posterior(alloc), logp(alloc) {}
+        : pred(alloc),
+          posterior(alloc),
+          logp(alloc),
+          class_labels(alloc),
+          class_means(alloc),
+          class_log_prior(alloc),
+          cov_inv(alloc),
+          log_det_cov(alloc) {}
 
     [[nodiscard]] MatRef<f64> posterior_view() const noexcept KEEL_LIFETIMEBOUND {
         return MatRef<f64>(posterior.as_ref(), pred.size(), num_classes);
@@ -588,7 +614,8 @@ struct LdaResult {
 [[nodiscard]] Result<LdaResult> lda_classify(MatRef<f64> training, ArrayRef<f64> group_labels,
                                              MatRef<f64> sample,
                                              DiscrimType type = DiscrimType::Linear,
-                                             Allocator* alloc = nullptr);
+                                             Allocator* alloc = nullptr,
+                                             ArrayRef<f64> prior = {});
 
 /// Higham (2002) alternating projections with Dykstra correction for nearest correlation matrix.
 /// Pass `{}` for `w_scale` for unweighted, or `n x n` positive sqrt-weight matrix.
@@ -1045,7 +1072,8 @@ struct CholCovResult {
 
 /// Cholesky-like factor T (`T' * T == sigma`) of symmetric PD or PSD matrix `sigma` (`n x n` column-major).
 /// If `sigma` has negative eigenvalues beyond tol, `non_pd_count > 0` and `t` is empty.
-[[nodiscard]] Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc = nullptr);
+[[nodiscard]] Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc = nullptr,
+                                             bool allow_psd = true);
 
 /// Correlation matrix `out_r` (`n x n` column-major) and std devs `out_sigma` (`n`) from covariance `c`.
 [[nodiscard]] Error corrcov(MatRef<f64> c, MutMatRef<f64> out_r,
@@ -1095,11 +1123,40 @@ enum class RobustWeight : u8 {
 [[nodiscard]] Error partialcorri(MatRef<f64> x, MatRef<f64> y, MatRef<f64> z, MutMatRef<f64> out_r,
                                  Allocator* alloc = nullptr);
 
+struct CanonCorrStats {
+    Array<f64> wilks;
+    Array<f64> df1;
+    Array<f64> df2;
+    Array<f64> f_stat;
+    Array<f64> p_f;
+    Array<f64> chisq;
+    Array<f64> p_chisq;
+    Array<f64> dfe;
+    Array<f64> p;
+
+    CanonCorrStats() noexcept = default;
+    explicit CanonCorrStats(Allocator* alloc) noexcept
+        : wilks(alloc),
+          df1(alloc),
+          df2(alloc),
+          f_stat(alloc),
+          p_f(alloc),
+          chisq(alloc),
+          p_chisq(alloc),
+          dfe(alloc),
+          p(alloc) {}
+};
+
 /// Canonical correlation analysis between `x` (`n x p`) and `y` (`n x q`), `n >= p + q`, `k = min(p, q)`.
 /// Writes column-major `out_a` (`p x k`), `out_b` (`q x k`), and `out_r` (`k`).
 [[nodiscard]] Error canoncorr(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a,
                               MutMatRef<f64> out_b, MutArrayRef<f64> out_r,
                               Allocator* alloc = nullptr);
+
+[[nodiscard]] Error canoncorr_ex(MatRef<f64> x, MatRef<f64> y, MutMatRef<f64> out_a,
+                                 MutMatRef<f64> out_b, MutArrayRef<f64> out_r,
+                                 MutMatRef<f64> out_u, MutMatRef<f64> out_v,
+                                 CanonCorrStats* out_stats = nullptr, Allocator* alloc = nullptr);
 
 /// Studentized range distribution Q(k, df) CDF and inverse quantile.
 [[nodiscard]] f64 studentized_range_cdf(f64 q, usize k, f64 df) noexcept;
