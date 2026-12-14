@@ -145,13 +145,15 @@ inline f64 sq_dist(const f64* a, const f64* b, usize d) noexcept {
 // Tied Ranks
 // ============================================================================
 
-Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* alloc) {
+Result<TiedrankOut> tiedrank_ex(ArrayRef<f64> x, bool tieflag, bool bidirectional,
+                                MutArrayRef<f64> out_ranks, Allocator* alloc) {
     const usize n = x.size();
     if (out_ranks.size() < n) {
         return Error{ErrorCode::InvalidArgument};
     }
+    TiedrankOut res{};
     if (n == 0) {
-        return 0.0;
+        return res;
     }
     ArenaTemp scratch = get_scratch(alloc);
     Array<Pair<f64, usize>> nz(scratch.allocator());
@@ -168,7 +170,6 @@ Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* all
                     return a.first < b.first;
                 });
 
-    f64 tieadj = 0.0;
     const usize m = nz.size();
     usize i = 0;
     while (i < m) {
@@ -177,17 +178,36 @@ Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* all
             ++j;
         }
         const usize group_len = j - i;
-        const f64 avg_rank = (as<f64>(i + 1) + as<f64>(j)) * 0.5;
+        f64 avg_rank = (as<f64>(i + 1) + as<f64>(j)) * 0.5;
+        if (bidirectional) {
+            f64 sum_r = 0.0;
+            for (usize pos = i + 1; pos <= j; ++pos) {
+                sum_r += as<f64>(min(pos, m + 1 - pos));
+            }
+            avg_rank = sum_r / as<f64>(group_len);
+        }
         for (usize k = i; k < j; ++k) {
             out_ranks[nz[k].second] = avg_rank;
         }
         if (group_len > 1) {
             const f64 t = as<f64>(group_len);
-            tieadj += (t * t * t - t) * 0.5;
+            if (!tieflag) {
+                res.tieadj[0] += (t * t * t - t) * 0.5;
+            } else {
+                res.tieadj[0] += 0.5 * t * (t - 1.0);
+                res.tieadj[1] += t * (t - 1.0) * (t - 2.0);
+                res.tieadj[2] += t * (t - 1.0) * (2.0 * t + 5.0);
+            }
         }
         i = j;
     }
-    return tieadj;
+    return res;
+}
+
+Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks, Allocator* alloc) {
+    const auto r = tiedrank_ex(x, false, false, out_ranks, alloc);
+    if (r.is_err()) return r.error();
+    return r->tieadj[0];
 }
 
 // ============================================================================

@@ -572,10 +572,11 @@ Result<KsDensityResult> ksdensity_1d(ArrayRef<f64> x, ArrayRef<f64> weights,
 }
 
 Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f64 alpha,
-                           bool want_bounds, Allocator* alloc) {
+                           bool want_bounds, Allocator* alloc, ArrayRef<f64> censoring) {
     const usize n = y.size();
     const bool has_freq = !freq.empty();
-    if (has_freq && freq.size() != n) {
+    const bool has_cens = !censoring.empty();
+    if ((has_freq && freq.size() != n) || (has_cens && censoring.size() != n)) {
         return Error{ErrorCode::InvalidArgument};
     }
 
@@ -587,6 +588,7 @@ Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f
     struct ValWeight {
         f64 val;
         f64 wt;
+        bool cens;
     };
     keel::ArenaTemp scratch = keel::get_scratch(alloc);
     Allocator* salloc = scratch.allocator();
@@ -595,10 +597,11 @@ Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f
     f64 w_total = 0.0;
     for (usize i = usize{0}; i < n; ++i) {
         const f64 s = y[i];
-        if (keel::is_nan(s)) continue;
         const f64 w = has_freq ? freq[i] : 1.0;
-        if (w == 0.0) continue;
-        vw.push_back({s, w});
+        const bool c = has_cens ? (censoring[i] != 0.0) : false;
+        if (keel::is_nan(s) || keel::is_nan(w) || w <= 0.0) continue;
+        if (has_cens && keel::is_nan(censoring[i])) continue;
+        vw.push_back({s, w, c});
         w_total += w;
     }
     if (vw.empty() || !(w_total > 0.0)) {
@@ -616,21 +619,31 @@ Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f
     at_risk.push_back(w_total);
     events.push_back(0.0);
 
-    f64 cum_w = 0.0;
+    f64 cum_removed = 0.0;
+    f64 surv = 1.0;
     usize i = usize{0};
     while (i < vw.size()) {
         usize j = i + usize{1};
+        f64 d_block = vw[i].cens ? 0.0 : vw[i].wt;
         f64 w_block = vw[i].wt;
         while (j < vw.size() && vw[j].val == vw[i].val) {
+            if (!vw[j].cens) d_block += vw[j].wt;
             w_block += vw[j].wt;
             ++j;
         }
-        const f64 n_i = w_total - cum_w;
-        cum_w += w_block;
-        fs.push_back(cum_w / w_total);
-        out.x.push_back(vw[i].val);
-        at_risk.push_back(n_i);
-        events.push_back(w_block);
+        const f64 n_i = w_total - cum_removed;
+        cum_removed += w_block;
+        if (d_block > 0.0) {
+            if (has_cens) {
+                surv *= keel::max(0.0, 1.0 - d_block / n_i);
+                fs.push_back(1.0 - surv);
+            } else {
+                fs.push_back(cum_removed / w_total);
+            }
+            out.x.push_back(vw[i].val);
+            at_risk.push_back(n_i);
+            events.push_back(d_block);
+        }
         i = j;
     }
 
@@ -663,6 +676,7 @@ Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f
     out.flo.resize(len);
     out.fup.resize(len);
     const f64 z = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    f64 gw_sum = 0.0;
     for (usize k = usize{0}; k < len; ++k) {
         if (k == usize{0} || k + usize{1} == len) {
             out.flo[k] = nan_v;
@@ -670,7 +684,16 @@ Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq, EcdfMode mode, f
             continue;
         }
         const f64 fv = out.f[k];
-        const f64 se = keel::sqrt(fv * (1.0 - fv) / w_total);
+        f64 se = 0.0;
+        if (has_cens) {
+            const f64 ni = at_risk[k];
+            const f64 di = events[k];
+            if (ni > di && ni > 0.0) gw_sum += di / (ni * (ni - di));
+            const f64 sv = (mode == EcdfMode::Survivor) ? fv : (1.0 - fv);
+            se = sv * keel::sqrt(gw_sum);
+        } else {
+            se = keel::sqrt(fv * (1.0 - fv) / w_total);
+        }
         out.flo[k] = keel::clamp(fv - z * se, 0.0, 1.0);
         out.fup[k] = keel::clamp(fv + z * se, 0.0, 1.0);
     }
@@ -717,6 +740,51 @@ Error ecdfhist_1d(ArrayRef<f64> f, ArrayRef<f64> x, usize num_bins, MutArrayRef<
     }
     for (usize k = usize{0}; k < num_bins; ++k) {
         out_n[k] /= width;
+    }
+    return Error::ok();
+}
+
+Error ecdfhist_centers_1d(ArrayRef<f64> f, ArrayRef<f64> x, ArrayRef<f64> centers,
+                          MutArrayRef<f64> out_n, MutArrayRef<f64> out_centers) noexcept {
+    const usize K = centers.size();
+    if (K < usize{1} || f.size() != x.size() || out_n.size() < K || out_centers.size() < K) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    for (usize b = usize{0}; b < K; ++b) {
+        if (b > usize{0} && !(centers[b] > centers[b - usize{1}])) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        out_centers[b] = centers[b];
+        out_n[b] = 0.0;
+    }
+    const usize lf = f.size();
+    if (lf < usize{2}) {
+        return Error::ok();
+    }
+    const usize k_steps = lf - usize{1};
+    if (K == usize{1}) {
+        const f64 w = (x[k_steps] > x[1]) ? (x[k_steps] - x[1]) : 1.0;
+        out_n[0] = (f[k_steps] - f[0]) / w;
+        return Error::ok();
+    }
+    for (usize k = usize{0}; k < k_steps; ++k) {
+        const f64 v = x[k + usize{1}];
+        const f64 prob = f[k + usize{1}] - f[k];
+        usize b = usize{0};
+        while (b + usize{1} < K && v > 0.5 * (centers[b] + centers[b + usize{1}])) {
+            ++b;
+        }
+        out_n[b] += prob;
+    }
+    for (usize b = usize{0}; b < K; ++b) {
+        const f64 lo = (b == usize{0})
+            ? (centers[0] - 0.5 * (centers[1] - centers[0]))
+            : (0.5 * (centers[b - usize{1}] + centers[b]));
+        const f64 hi = (b + usize{1} == K)
+            ? (centers[K - usize{1}] + 0.5 * (centers[K - usize{1}] - centers[K - usize{2}]))
+            : (0.5 * (centers[b] + centers[b + usize{1}]));
+        const f64 w = (hi > lo) ? (hi - lo) : 1.0;
+        out_n[b] /= w;
     }
     return Error::ok();
 }
@@ -778,11 +846,16 @@ Result<OutlierBounds> detect_outliers_1d(ArrayRef<f64> x, OutlierMethod method,
                 return bounds;
             }
             auto quant = [&](f64 p) noexcept -> f64 {
-                const f64 h = (keel::as<f64>(buf.size()) - 1.0) * p;
+                const f64 h = p * keel::as<f64>(buf.size()) - 0.5;
+                if (h <= 0.0) {
+                    return buf.front();
+                }
                 const usize f = keel::as<usize>(keel::floor(h));
+                if (f + usize{1} >= buf.size()) {
+                    return buf.back();
+                }
                 const f64 frac = h - keel::as<f64>(f);
-                const usize g = keel::min(f + usize{1}, buf.size() - usize{1});
-                return buf[f] + frac * (buf[g] - buf[f]);
+                return buf[f] + frac * (buf[f + usize{1}] - buf[f]);
             };
             const f64 q1 = quant(0.25);
             const f64 q3 = quant(0.75);

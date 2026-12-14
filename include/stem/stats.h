@@ -17,9 +17,11 @@ namespace stem::stats {
 using keel::Allocator;
 using keel::Array;
 using keel::ArrayRef;
+using keel::c32;
 using keel::c64;
 using keel::Error;
 using keel::ErrorCode;
+using keel::f32;
 using keel::f64;
 using keel::FunctionRef;
 using keel::i32;
@@ -42,6 +44,25 @@ struct Moments {
     f64 mean = 0.0;
     f64 var = 0.0;
 };
+
+struct DistCiBounds {
+    f64 val = 0.0;
+    f64 lo = 0.0;
+    f64 up = 0.0;
+};
+
+[[nodiscard]] DistCiBounds norm_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds norm_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept;
+[[nodiscard]] DistCiBounds logn_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds logn_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept;
+[[nodiscard]] DistCiBounds exp_cdf_ci(f64 x, f64 mu, f64 v11, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds exp_inv_ci(f64 p, f64 mu, f64 v11, f64 alpha) noexcept;
+[[nodiscard]] DistCiBounds gam_cdf_ci(f64 x, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds gam_inv_ci(f64 p, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept;
+[[nodiscard]] DistCiBounds wbl_cdf_ci(f64 x, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds wbl_inv_ci(f64 p, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept;
+[[nodiscard]] DistCiBounds ev_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept;
+[[nodiscard]] DistCiBounds ev_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept;
 
 // ============================================================================
 // Continuous Probability Distributions (PDF, CDF, ICDF, Moments)
@@ -373,6 +394,13 @@ struct FriedmanResult {
     f64 p = 0.0;
     f64 q = 0.0;
     f64 df = 0.0;
+    f64 ss_cols = 0.0;
+    f64 ss_err = 0.0;
+    f64 ss_tot = 0.0;
+    f64 df_err = 0.0;
+    f64 df_tot = 0.0;
+    f64 sigma = 0.0;
+    f64 n_blocks = 0.0;
 };
 
 /// One-way ANOVA on concatenated group values (`group_offsets` has length K + 1).
@@ -388,7 +416,8 @@ struct FriedmanResult {
                                                    Allocator* alloc = nullptr);
 
 /// Friedman nonparametric two-way block rank test (`reps >= 1` replicates per cell).
-[[nodiscard]] Result<FriedmanResult> friedman(MatRef<f64> x, i32 reps, Allocator* alloc = nullptr);
+[[nodiscard]] Result<FriedmanResult> friedman(MatRef<f64> x, i32 reps, Allocator* alloc = nullptr,
+                                              Array<f64>* out_meanranks = nullptr);
 
 // ============================================================================
 // Linear, Weighted, Ridge & Generalized Linear Regression
@@ -746,6 +775,7 @@ struct SignTestResult {
     f64 p = 1.0;
     i32 h = 0;
     i64 sign = 0;
+    f64 zval = Limits<f64>::quiet_nan();
 };
 
 struct FisherTestResult {
@@ -829,8 +859,8 @@ struct LillieTestResult {
                                           Allocator* alloc = nullptr);
 /// Paired when `!y.empty()`; otherwise tests median against `m0`.
 [[nodiscard]] Result<SignTestResult> signtest(ArrayRef<f64> x, ArrayRef<f64> y = {}, f64 m0 = 0.0,
-                                              f64 alpha = 0.05,
-                                              TestTail tail = TestTail::Both) noexcept;
+                                              f64 alpha = 0.05, TestTail tail = TestTail::Both,
+                                              RankMethod method = RankMethod::Auto) noexcept;
 [[nodiscard]] Result<FisherTestResult> fishertest(f64 a, f64 b, f64 c, f64 d, f64 alpha = 0.05,
                                                   TestTail tail = TestTail::Both,
                                                   Allocator* alloc = nullptr);
@@ -839,7 +869,12 @@ struct LillieTestResult {
 [[nodiscard]] Result<VarTestNResult> vartestn(ArrayRef<f64> x, ArrayRef<f64> group,
                                               VarTestNMethod method = VarTestNMethod::Bartlett,
                                               Allocator* alloc = nullptr);
-/// `threshold`: pass `Limits<f64>::quiet_nan()` to default to `median(x)`.
+/// `threshold`: pass `Limits<f64>::quiet_nan()` to default to `mean(x)`.
+[[nodiscard]] Result<RunsTestResult> runstest_ex(ArrayRef<f64> x,
+                                                 f64 threshold = Limits<f64>::quiet_nan(),
+                                                 f64 alpha = 0.05, TestTail tail = TestTail::Both,
+                                                 RankMethod method = RankMethod::Auto,
+                                                 bool is_ud = false, Allocator* alloc = nullptr);
 [[nodiscard]] Result<RunsTestResult> runstest(ArrayRef<f64> x,
                                               f64 threshold = Limits<f64>::quiet_nan(),
                                               f64 alpha = 0.05, TestTail tail = TestTail::Both,
@@ -855,7 +890,8 @@ struct LillieTestResult {
 [[nodiscard]] Result<RankTestResult> ansaribradley(ArrayRef<f64> x, ArrayRef<f64> y,
                                                    f64 alpha = 0.05,
                                                    TestTail tail = TestTail::Both,
-                                                   Allocator* alloc = nullptr);
+                                                   Allocator* alloc = nullptr,
+                                                   RankMethod method = RankMethod::Auto);
 [[nodiscard]] Result<LillieTestResult> lillietest(ArrayRef<f64> x, f64 alpha = 0.05,
                                                   Allocator* alloc = nullptr);
 
@@ -933,6 +969,16 @@ struct LognlikeResult {
     }
 };
 
+struct Like2Result {
+    f64 nll = 0.0;
+    f64 avar[4]{}; // 2x2 column-major asymptotic covariance
+};
+
+struct Like3Result {
+    f64 nll = 0.0;
+    f64 avar[9]{}; // 3x3 column-major asymptotic covariance
+};
+
 /// Negative log-likelihoods (`cens` / `freq` may be empty).
 [[nodiscard]] f64 normlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens = {},
                            ArrayRef<f64> freq = {}) noexcept;
@@ -946,14 +992,28 @@ struct LognlikeResult {
 [[nodiscard]] Result<LognlikeResult> lognlike_with_avar(f64 mu, f64 sigma, ArrayRef<f64> x,
                                                         ArrayRef<u8> cens = {},
                                                         ArrayRef<f64> freq = {}) noexcept;
-[[nodiscard]] f64 gamlike(f64 a, f64 b, ArrayRef<f64> x) noexcept;
+[[nodiscard]] f64 gamlike(f64 a, f64 b, ArrayRef<f64> x, ArrayRef<u8> cens = {},
+                          ArrayRef<f64> freq = {}) noexcept;
+[[nodiscard]] Result<Like2Result> gamlike_with_avar(f64 a, f64 b, ArrayRef<f64> x,
+                                                    ArrayRef<u8> cens = {},
+                                                    ArrayRef<f64> freq = {}) noexcept;
 [[nodiscard]] f64 betalike(f64 a, f64 b, ArrayRef<f64> x) noexcept;
+[[nodiscard]] Result<Like2Result> betalike_with_avar(f64 a, f64 b, ArrayRef<f64> x) noexcept;
 [[nodiscard]] f64 wbllike(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens = {},
                           ArrayRef<f64> freq = {}) noexcept;
+[[nodiscard]] Result<Like2Result> wbllike_with_avar(f64 scale, f64 shape, ArrayRef<f64> x,
+                                                    ArrayRef<u8> cens = {},
+                                                    ArrayRef<f64> freq = {}) noexcept;
 [[nodiscard]] f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens = {},
                          ArrayRef<f64> freq = {}) noexcept;
+[[nodiscard]] Result<Like2Result> evlike_with_avar(f64 mu, f64 sigma, ArrayRef<f64> x,
+                                                   ArrayRef<u8> cens = {},
+                                                   ArrayRef<f64> freq = {}) noexcept;
 [[nodiscard]] f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept;
+[[nodiscard]] Result<Like3Result> gevlike_with_avar(f64 k, f64 sigma, f64 mu,
+                                                    ArrayRef<f64> x) noexcept;
 [[nodiscard]] f64 gplike(f64 k, f64 sigma, ArrayRef<f64> x) noexcept;
+[[nodiscard]] Result<Like2Result> gplike_with_avar(f64 k, f64 sigma, ArrayRef<f64> x) noexcept;
 
 // ============================================================================
 // Multivariate CDFs & Covariance Factorization (cholcov, corrcov, mvncdf, mvtcdf)
@@ -1039,6 +1099,7 @@ enum class McCorrection : u8 {
     TukeyKramer = 0,
     Bonferroni,
     Lsd,
+    Scheffe,
 };
 
 /// Post-hoc pairwise multiple comparison table (`n_pairs x 6` column-major: `[i, j, lo, diff, hi, p]`
@@ -1053,6 +1114,15 @@ enum class McCorrection : u8 {
 /// Average midranks for length-`n` `x` (NaN -> NaN); returns tie adjustment `sum((t^3 - t) / 2)`.
 [[nodiscard]] Result<f64> tiedrank(ArrayRef<f64> x, MutArrayRef<f64> out_ranks,
                                    Allocator* alloc = nullptr);
+
+struct TiedrankOut {
+    f64 tieadj[3]{};
+};
+
+/// Generalized tiedrank supporting 3-element `tieadj` and bidirectional ranks from both extremes.
+[[nodiscard]] Result<TiedrankOut> tiedrank_ex(ArrayRef<f64> x, bool tieflag, bool bidirectional,
+                                              MutArrayRef<f64> out_ranks,
+                                              Allocator* alloc = nullptr);
 
 enum class CorrTail : u8 {
     Both = 0,
@@ -1222,11 +1292,16 @@ struct EcdfResult {
 /// (`freq` empty or length `y.size()`; `NaN` and zero-weight entries skipped) and Wald confidence bounds.
 [[nodiscard]] Result<EcdfResult> ecdf_1d(ArrayRef<f64> y, ArrayRef<f64> freq = {},
                                          EcdfMode mode = EcdfMode::Cdf, f64 alpha = 0.05,
-                                         bool want_bounds = false, Allocator* alloc = nullptr);
+                                         bool want_bounds = false, Allocator* alloc = nullptr,
+                                         ArrayRef<f64> censoring = {});
 
 /// Convert step-function `(f, x)` output of `ecdf_1d` into an `num_bins`-bin probability density histogram.
 [[nodiscard]] Error ecdfhist_1d(ArrayRef<f64> f, ArrayRef<f64> x, usize num_bins,
                                 MutArrayRef<f64> out_n, MutArrayRef<f64> out_centers) noexcept;
+
+/// Convert step-function `(f, x)` output of `ecdf_1d` into a density histogram using bin `centers`.
+[[nodiscard]] Error ecdfhist_centers_1d(ArrayRef<f64> f, ArrayRef<f64> x, ArrayRef<f64> centers,
+                                        MutArrayRef<f64> out_n, MutArrayRef<f64> out_centers) noexcept;
 
 enum class OutlierMethod : u8 {
     Median = 0,
@@ -1262,8 +1337,12 @@ enum class OutlierMethod : u8 {
 // ============================================================================
 
 [[nodiscard]] f64 geomean_1d(ArrayRef<f64> x, bool omit_nan = false) noexcept;
+enum class TrimMeanMode : u8 { Round = 0, Floor = 1, Weighted = 2 };
+
 [[nodiscard]] f64 harmmean_1d(ArrayRef<f64> x, bool omit_nan = false) noexcept;
 [[nodiscard]] f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept;
+[[nodiscard]] f64 trimmean_1d_mode(ArrayRef<f64> x, f64 pct, TrimMeanMode mode,
+                                   Allocator* alloc = nullptr);
 [[nodiscard]] f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor = false,
                               Allocator* alloc = nullptr);
 [[nodiscard]] f64 mad_1d(ArrayRef<f64> x, bool median_based = false, Allocator* alloc = nullptr);
@@ -1584,6 +1663,10 @@ void predict_linear_batch(MatRef<f64> x, ArrayRef<f64> beta_with_intercept,
 
 [[nodiscard]] f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag,
                                       bool omit_nan) noexcept;
+[[nodiscard]] f64 complex_variance_mean_1d(ArrayRef<c64> slice, i32 norm_flag,
+                                           bool omit_nan, c64* out_mean = nullptr) noexcept;
+[[nodiscard]] f32 complex_variance_mean_1d_c32(ArrayRef<c32> slice, i32 norm_flag,
+                                               bool omit_nan, c32* out_mean = nullptr) noexcept;
 [[nodiscard]] c64 complex_median_1d(ArrayRef<c64> slice,
                                     Allocator* alloc = nullptr) noexcept;
 [[nodiscard]] Error quantile_1d(ArrayRef<f64> slice, ArrayRef<f64> probs,
@@ -1614,6 +1697,9 @@ void predict_linear_batch(MatRef<f64> x, ArrayRef<f64> beta_with_intercept,
 [[nodiscard]] Error normalize_1d(ArrayRef<f64> src, i32 method, f64 param1,
                                  f64 param2, MutArrayRef<f64> dst, f64& out_c,
                                  f64& out_s, Allocator* alloc = nullptr);
+[[nodiscard]] Error normalize_1d_f32(ArrayRef<f32> src, i32 method, f64 param1,
+                                     f64 param2, MutArrayRef<f32> dst, f32& out_c,
+                                     f32& out_s, Allocator* alloc = nullptr);
 [[nodiscard]] Error rmse_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w,
                             bool omit_nan, f64& out_err) noexcept;
 [[nodiscard]] Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w,
@@ -1622,6 +1708,26 @@ void predict_linear_batch(MatRef<f64> x, ArrayRef<f64> beta_with_intercept,
 [[nodiscard]] Error nan_cov_matrix(MatRef<f64> x, i32 norm_flag,
                                    MutMatRef<f64> out_cov,
                                    Allocator* alloc = nullptr);
+[[nodiscard]] Error nan_cov_matrix_pairwise(MatRef<f64> mat, i32 norm_flag,
+                                            MutMatRef<f64> out_cov) noexcept;
+[[nodiscard]] Error cov_matrix_f32(MatRef<f32> x, i32 norm_flag, bool omit_rows,
+                                   MutMatRef<f32> out_cov,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] Error cov_matrix_f64(MatRef<f64> x, i32 norm_flag, bool omit_rows,
+                                   MutMatRef<f64> out_cov,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] Error complex_cov_matrix_c32(MatRef<c32> x, i32 norm_flag, bool omit_rows,
+                                           MutMatRef<c32> out_cov,
+                                           Allocator* alloc = nullptr);
+[[nodiscard]] Error complex_cov_matrix_c64(MatRef<c64> x, i32 norm_flag, bool omit_rows,
+                                           MutMatRef<c64> out_cov,
+                                           Allocator* alloc = nullptr);
+[[nodiscard]] Error corrcoef_matrix_f32(MatRef<f32> x, bool omit_rows,
+                                        MutMatRef<f32> out_r,
+                                        Allocator* alloc = nullptr);
+[[nodiscard]] Error corrcoef_matrix_f64(MatRef<f64> x, bool omit_rows,
+                                        MutMatRef<f64> out_r,
+                                        Allocator* alloc = nullptr);
 [[nodiscard]] Error kruskal_group_stats(
     ArrayRef<f64> y, ArrayRef<f64> g, MutArrayRef<f64> out_gnames,
     MutArrayRef<usize> out_counts, MutArrayRef<f64> out_mean_ranks,
@@ -1674,7 +1780,8 @@ void prepend_ones_col(MatRef<f64> x, MutArrayRef<f64> out_x_aug) noexcept;
     ArrayRef<f64> x, ArrayRef<f64> edges_in, bool has_edges,
     ArrayRef<f64> ctrs_in, bool has_ctrs, i32 nbins, f64 emin,
     Array<f64>& out_O, Array<f64>& out_E, Array<f64>& out_edges,
-    f64& out_chi2, f64& out_mean, f64& out_sd, Allocator* alloc = nullptr);
+    f64& out_chi2, f64& out_mean, f64& out_sd, Allocator* alloc = nullptr,
+    ArrayRef<f64> expected_in = {});
 
 void chi2gof_default_edges(f64 x0, f64 xK, usize k_bins,
                            MutArrayRef<f64> out_edges) noexcept;
@@ -1711,7 +1818,8 @@ void doubles_to_i32s(ArrayRef<f64> src, MutArrayRef<i32> dst) noexcept;
 [[nodiscard]] Error bootstrp_run(
     RngStreams rng, ArrayRef<f64> x, usize rows, usize cols, usize nboot,
     FunctionRef<bool(ArrayRef<f64>, usize, usize, Array<f64>&)> eval_fn,
-    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc = nullptr);
+    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc = nullptr,
+    Array<f64>* out_bootsam_cm = nullptr);
 
 [[nodiscard]] Error jackknife_run(
     ArrayRef<f64> x, usize rows, usize cols,
@@ -2159,5 +2267,10 @@ struct UniqueTolResult {
                                                  f64 tol, const TolSetOptions& opts,
                                                  bool want_ia, bool want_ic,
                                                  Allocator* alloc = nullptr);
+
+Error fillmissing_index_plan(usize rows, usize cols, bool along2, ArrayRef<u8> miss_in,
+                             i32 method_code, i32 end_mode, ArrayRef<f64> sample_pts, f64 max_gap,
+                             MutArrayRef<i64> out_src_lin, MutArrayRef<u8> out_fill_kind,
+                             Allocator* alloc = nullptr);
 
 } // namespace stem::stats

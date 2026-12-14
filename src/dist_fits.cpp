@@ -683,10 +683,17 @@ Result<Fit2Result> betafit(ArrayRef<f64> x, f64 alpha, bool compute_ci) noexcept
 
     Fit2Result out{a, b, 0.0, 0.0, 0.0, 0.0};
     if (compute_ci) {
-        const f64 tab = trigamma_local(a + b);
-        const f64 h11 = dn * (trigamma_local(a) - tab);
-        const f64 h22 = dn * (trigamma_local(b) - tab);
-        const f64 h12 = -dn * tab;
+        const f64 psi_ab = digamma_local(a + b);
+        const f64 d0 = digamma_local(a) - psi_ab;
+        const f64 d1 = digamma_local(b) - psi_ab;
+        f64 h11 = 0.0, h12 = 0.0, h22 = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            const f64 g0 = d0 - keel::log(x[i]);
+            const f64 g1 = d1 - keel::log1p(-x[i]);
+            h11 += g0 * g0;
+            h12 += g0 * g1;
+            h22 += g1 * g1;
+        }
         wald_ci_from_hessian_2d(a, b, h11, h22, h12, CiTransform::kLog, CiTransform::kLog, alpha,
                                 out);
     }
@@ -752,8 +759,8 @@ Result<Fit2Result> nbinfit(ArrayRef<f64> x, f64 alpha, bool compute_ci) noexcept
         const f64 h11 = -sxh + dn * trigamma_local(r);
         const f64 h22 = dn * r / (p * p) + sum / ((1.0 - p) * (1.0 - p));
         const f64 h12 = -dn / p;
-        wald_ci_from_hessian_2d(r, p, h11, h22, h12, CiTransform::kLog, CiTransform::kLogit, alpha,
-                                out);
+        wald_ci_from_hessian_2d(r, p, h11, h22, h12, CiTransform::kLinear, CiTransform::kLinear,
+                                alpha, out);
     }
     return out;
 }

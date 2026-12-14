@@ -388,6 +388,56 @@ f64 normal_range_cdf(f64 w, usize k) noexcept {
                                    quad16(2.0, 5.5))));
 }
 
+f64 normal_range_sf(f64 w, usize k) noexcept {
+    if (w <= 0.0) {
+        return 1.0;
+    }
+    const f64 kd = as<f64>(k);
+    auto integrand = [&](f64 z) noexcept -> f64 {
+        const f64 a = norm_cdf0(z);
+        const f64 b = norm_cdf0(z - w);
+        const f64 c = max(0.0, a - b);
+        if (b <= 0.0) {
+            return 0.0;
+        }
+        // Identity a^(k-1) - c^(k-1) = b * sum_{j=0}^{k-2} a^j * c^(k-2-j) avoids tail cancellation.
+        f64 sum = 0.0;
+        f64 aj = 1.0;
+        for (usize j = 0; j + 1 < k; ++j) {
+            f64 cp = 1.0;
+            for (usize t = 0; t + 2 + j < k; ++t) {
+                cp *= c;
+            }
+            sum += aj * cp;
+            aj *= a;
+        }
+        return norm_phi(z) * b * sum;
+    };
+    auto quad16 = [&](f64 a, f64 b) noexcept -> f64 {
+        if (b <= a) {
+            return 0.0;
+        }
+        const f64 mid = 0.5 * (a + b);
+        const f64 half = 0.5 * (b - a);
+        f64 s = 0.0;
+        for (i32 i = 0; i < 8; ++i) {
+            const f64 dx = half * kGl16X[i];
+            s += kGl16W[i] * (integrand(mid - dx) + integrand(mid + dx));
+        }
+        return s * half;
+    };
+    // Cover both z ~ [0, 8] (small/moderate w) and the saddle point z ~ w/2 (large w).
+    const f64 z_lo = -12.0;
+    const f64 z_hi = max(12.0, w + 12.0);
+    f64 tot = 0.0;
+    const i32 panels = 8;
+    const f64 step = (z_hi - z_lo) / as<f64>(panels);
+    for (i32 p = 0; p < panels; ++p) {
+        tot += quad16(z_lo + as<f64>(p) * step, z_lo + as<f64>(p + 1) * step);
+    }
+    return min(1.0, max(0.0, kd * tot));
+}
+
 } // namespace
 
 // ============================================================================
@@ -1055,6 +1105,57 @@ f64 studentized_range_cdf(f64 q, usize k, f64 df) noexcept {
     return min(1.0, max(0.0, total));
 }
 
+f64 studentized_range_sf(f64 q, usize k, f64 df) noexcept {
+    if (is_nan(q) || is_nan(df) || !(df > 0.0) || k < 2) {
+        return Limits<f64>::quiet_nan();
+    }
+    if (q <= 0.0) {
+        return 1.0;
+    }
+    if (is_inf(q)) {
+        return 0.0;
+    }
+    if (is_inf(df) || df > 1e5) {
+        return normal_range_sf(q, k);
+    }
+    const f64 half_df = 0.5 * df;
+    const f64 log_const = 0.6931471805599453094172 + half_df * keel::log(half_df) - keel::lgamma(half_df);
+    auto integrand = [&](f64 u) noexcept -> f64 {
+        if (u <= 0.0) {
+            return 0.0;
+        }
+        const f64 lp = log_const + (df - 1.0) * keel::log(u) - half_df * u * u;
+        if (lp < -700.0) {
+            return 0.0;
+        }
+        return keel::exp(lp) * normal_range_sf(q * u, k);
+    };
+    auto quad16 = [&](f64 a, f64 b) noexcept -> f64 {
+        if (b <= a) {
+            return 0.0;
+        }
+        const f64 mid = 0.5 * (a + b);
+        const f64 half = 0.5 * (b - a);
+        f64 s = 0.0;
+        for (i32 i = 0; i < 8; ++i) {
+            const f64 dx = half * kGl16X[i];
+            s += kGl16W[i] * (integrand(mid - dx) + integrand(mid + dx));
+        }
+        return s * half;
+    };
+    const f64 spread = 10.0 / keel::sqrt(max(0.5, df));
+    const f64 u_min = max(1e-7, 1.0 - spread);
+    const f64 u_max = 1.0 + spread;
+    f64 total = 0.0;
+    const f64 step_lo = (1.0 - u_min) / 8.0;
+    const f64 step_hi = (u_max - 1.0) / 8.0;
+    for (i32 p = 0; p < 8; ++p) {
+        total += quad16(u_min + as<f64>(p) * step_lo, u_min + as<f64>(p + 1) * step_lo);
+        total += quad16(1.0 + as<f64>(p) * step_hi, 1.0 + as<f64>(p + 1) * step_hi);
+    }
+    return min(1.0, max(0.0, total));
+}
+
 f64 studentized_range_inv(f64 p, usize k, f64 df) noexcept {
     if (is_nan(p) || p < 0.0 || p > 1.0 || is_nan(df) || !(df > 0.0) || k < 2) {
         return Limits<f64>::quiet_nan();
@@ -1105,6 +1206,9 @@ Error multcompare(ArrayRef<f64> means, ArrayRef<f64> counts, f64 s, f64 df, f64 
     f64 t_crit = 0.0;
     if (ctype == McCorrection::TukeyKramer) {
         t_crit = studentized_range_inv(1.0 - alpha, k, df) * kInvSqrt2;
+    } else if (ctype == McCorrection::Scheffe) {
+        const f64 df1 = as<f64>(k - 1);
+        t_crit = keel::sqrt(df1 * f_inv(1.0 - alpha, df1, df));
     } else {
         const f64 alpha_eff =
             (ctype == McCorrection::Bonferroni) ? (alpha / as<f64>(n_pairs)) : alpha;
@@ -1121,7 +1225,11 @@ Error multcompare(ArrayRef<f64> means, ArrayRef<f64> counts, f64 s, f64 df, f64 
             f64 p_val = 1.0;
             if (ctype == McCorrection::TukeyKramer) {
                 const f64 q_stat = keel::abs(t_stat) * keel::sqrt(2.0);
-                p_val = min(1.0, max(0.0, 1.0 - studentized_range_cdf(q_stat, k, df)));
+                p_val = clamp(studentized_range_sf(q_stat, k, df), 0.0, 1.0);
+            } else if (ctype == McCorrection::Scheffe) {
+                const f64 df1 = as<f64>(k - 1);
+                const f64 f_stat = (t_stat * t_stat) / df1;
+                p_val = clamp(1.0 - f_cdf(f_stat, df1, df), 0.0, 1.0);
             } else {
                 const f64 f_val = t_cdf(keel::abs(t_stat), df);
                 p_val = min(1.0, max(0.0, 2.0 * (1.0 - f_val)));

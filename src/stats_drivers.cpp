@@ -1,4 +1,5 @@
 #include "stem/stats.h"
+#include "stem/specfun.h"
 
 #include "keel/algo.h"
 #include "keel/arena.h"
@@ -241,7 +242,8 @@ Error chi2gof_auto_bin_and_test(
     ArrayRef<f64> x, ArrayRef<f64> edges_in, bool has_edges,
     ArrayRef<f64> ctrs_in, bool has_ctrs, i32 nbins, f64 emin,
     Array<f64>& out_O, Array<f64>& out_E, Array<f64>& out_edges,
-    f64& out_chi2, f64& out_mean, f64& out_sd, Allocator* alloc) {
+    f64& out_chi2, f64& out_mean, f64& out_sd, Allocator* alloc,
+    ArrayRef<f64> expected_in) {
     const usize N = x.size();
     if (N < usize{2}) {
         return Error{ErrorCode::InvalidArgument};
@@ -314,15 +316,24 @@ Error chi2gof_auto_bin_and_test(
     }
 
     Array<f64> E(K0, 0.0, alloc);
-    const f64 inv_sqrt2 = 1.0 / sqrt(2.0);
-    for (usize b = 0; b < K0; ++b) {
-        const f64 F_lo = (b == usize{0})
-            ? 0.0
-            : 0.5 * (1.0 + erf(((edges[b] - mean) / sd) * inv_sqrt2));
-        const f64 F_hi = (b == K0 - 1)
-            ? 1.0
-            : 0.5 * (1.0 + erf(((edges[b + 1] - mean) / sd) * inv_sqrt2));
-        E[b] = as<f64>(N) * (F_hi - F_lo);
+    if (!expected_in.empty()) {
+        if (expected_in.size() != K0) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        for (usize b = 0; b < K0; ++b) {
+            E[b] = expected_in[b];
+        }
+    } else {
+        const f64 inv_sqrt2 = 1.0 / sqrt(2.0);
+        for (usize b = 0; b < K0; ++b) {
+            const f64 F_lo = (b == usize{0})
+                ? 0.0
+                : 0.5 * (1.0 + erf(((edges[b] - mean) / sd) * inv_sqrt2));
+            const f64 F_hi = (b == K0 - 1)
+                ? 1.0
+                : 0.5 * (1.0 + erf(((edges[b + 1] - mean) / sd) * inv_sqrt2));
+            E[b] = as<f64>(N) * (F_hi - F_lo);
+        }
     }
 
     while (O.size() > usize{1} && E[0] < emin) {
@@ -364,16 +375,7 @@ void chi2gof_default_edges(f64 x0, f64 xK, usize k_bins,
 }
 
 f64 digamma_f64(f64 z) noexcept {
-    f64 r = 0.0;
-    while (z < 8.0) {
-        r -= 1.0 / z;
-        z += 1.0;
-    }
-    const f64 inv = 1.0 / z;
-    const f64 inv2 = inv * inv;
-    r += log(z) - 0.5 * inv;
-    r -= inv2 * (1.0 / 12.0 - inv2 * (1.0 / 120.0 - inv2 * (1.0 / 252.0)));
-    return r;
+    return stem::specfun::psi(z);
 }
 
 void fill_fd_avar2(f64* p, f64 p0, f64 p1, f64 nL,
@@ -662,6 +664,17 @@ Error grpstats_matrix(MatRef<f64> x, ArrayRef<f64> g, ArrayRef<i32> agg_codes,
                     if (code == 6) res = v;
                     else if (code == 1) res = sqrt(v);
                     else res = sqrt(v) / sqrt(as<f64>(cnt));
+                } else if (code == 8 && cnt > 0) {
+                    sort(bucket_vals.begin(), bucket_vals.end());
+                    const usize mid = cnt / 2u;
+                    res = (cnt % 2u == 1u) ? bucket_vals[mid] : (0.5 * (bucket_vals[mid - 1u] + bucket_vals[mid]));
+                } else if (code == 9 && cnt > 0) {
+                    f64 lo = bucket_vals[0], hi = bucket_vals[0];
+                    for (usize k = 1; k < cnt; ++k) {
+                        lo = min(lo, bucket_vals[k]);
+                        hi = max(hi, bucket_vals[k]);
+                    }
+                    res = hi - lo;
                 }
                 out_mats[f][gi + col * K] = res;
             }
@@ -673,7 +686,8 @@ Error grpstats_matrix(MatRef<f64> x, ArrayRef<f64> g, ArrayRef<i32> agg_codes,
 Error bootstrp_run(
     RngStreams rng, ArrayRef<f64> x, usize rows, usize cols, usize nboot,
     FunctionRef<bool(ArrayRef<f64>, usize, usize, Array<f64>&)> eval_fn,
-    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc) {
+    Array<f64>& out_colmajor, usize& out_k, Allocator* alloc,
+    Array<f64>* out_bootsam_cm) {
     if (rows == 0 || cols == 0 || nboot == 0 || x.size() < rows * cols) {
         return Error{ErrorCode::InvalidArgument};
     }
@@ -695,8 +709,19 @@ Error bootstrp_run(
         }
     };
 
+    if (out_bootsam_cm) {
+        out_bootsam_cm->assign(rows * nboot, 0.0);
+    }
+    auto record_sam = [&](usize b) {
+        if (!out_bootsam_cm) return;
+        for (usize i = 0; i < rows; ++i) {
+            (*out_bootsam_cm)[i + b * rows] = as<f64>(idx[i] + 1);
+        }
+    };
+
     Array<f64> stat(alloc);
     draw();
+    record_sam(0);
     if (!eval_fn(sample.as_ref(), rows, cols, stat) || stat.empty()) {
         return Error{ErrorCode::InvalidArgument};
     }
@@ -707,6 +732,7 @@ Error bootstrp_run(
     }
     for (usize b = 1; b < nboot; ++b) {
         draw();
+        record_sam(b);
         stat.clear();
         if (!eval_fn(sample.as_ref(), rows, cols, stat) || stat.size() != out_k) {
             return Error{ErrorCode::InvalidArgument};
@@ -1262,6 +1288,142 @@ Error fillmissing_series_run(
                 const bool still_nan = is_nan(re[j]) || (is_complex && is_nan(im[j]));
                 out_filled[lin] = (ma[j] && !still_nan) ? u8{1} : u8{0};
             }
+        }
+    }
+    return Error{};
+}
+
+Error fillmissing_index_plan(usize rows, usize cols, bool along2, ArrayRef<u8> miss_in,
+                             i32 method_code, i32 end_mode, ArrayRef<f64> sample_pts, f64 max_gap,
+                             MutArrayRef<i64> out_src_lin, MutArrayRef<u8> out_fill_kind,
+                             Allocator* alloc) {
+    const usize run_len = along2 ? cols : rows;
+    const usize n_runs = along2 ? rows : cols;
+    const usize total = rows * cols;
+    if (miss_in.size() != total || out_src_lin.size() != total || out_fill_kind.size() != total) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (total == 0u || run_len == 0u || n_runs == 0u) return Error{};
+
+    const bool use_sp = !sample_pts.empty();
+    Array<f64> s_vec(run_len, 0.0, alloc);
+    for (usize j = 0u; j < run_len; ++j) {
+        s_vec[j] = use_sp ? sample_pts[j] : as<f64>(j + 1u);
+    }
+
+    Array<u8> ma(run_len, u8{0}, alloc), orig_miss(run_len, u8{0}, alloc);
+    Array<i64> prev_idx(run_len, i64{-1}, alloc), next_idx(run_len, i64{-1}, alloc);
+    Array<i64> src_lin(run_len, i64{-1}, alloc);
+    Array<u8> fill_kind(run_len, u8{0}, alloc);
+
+    for (usize k = 0u; k < n_runs; ++k) {
+        auto lin_at = [&](usize j) noexcept -> usize {
+            return along2 ? (k + j * rows) : (k * run_len + j);
+        };
+        usize non_miss = 0u;
+        for (usize j = 0u; j < run_len; ++j) {
+            const usize lin = lin_at(j);
+            orig_miss[j] = miss_in[lin];
+            ma[j] = miss_in[lin];
+            src_lin[j] = as<i64>(lin);
+            fill_kind[j] = u8{0};
+            if (!ma[j]) ++non_miss;
+        }
+
+        if (non_miss == 0u) {
+            if (!is_finite(max_gap)) {
+                if (end_mode == 5) {
+                    for (usize j = 0u; j < run_len; ++j) fill_kind[j] = u8{2};
+                } else if (method_code == 1 && end_mode == 0) {
+                    for (usize j = 0u; j < run_len; ++j) fill_kind[j] = u8{1};
+                }
+            }
+        } else {
+            if (is_finite(max_gap)) {
+                usize j = 0u;
+                while (j < run_len) {
+                    if (!ma[j]) { ++j; continue; }
+                    usize e = j;
+                    while (e + 1u < run_len && ma[e + 1u]) ++e;
+                    const f64 left_x = (j == 0u) ? s_vec[0] : s_vec[j - 1u];
+                    const f64 right_x = (e + 1u == run_len) ? s_vec[run_len - 1u] : s_vec[e + 1u];
+                    if (!(left_x + max_gap >= right_x)) {
+                        for (usize q = j; q <= e; ++q) ma[q] = u8{0};
+                    }
+                    j = e + 1u;
+                }
+            }
+
+            usize ind_beg = 0u;
+            while (ind_beg < run_len && ma[ind_beg]) ++ind_beg;
+            usize ind_end = run_len - 1u;
+            if (ma[run_len - 1u]) {
+                while (ind_end > 0u && ma[ind_end]) --ind_end;
+            }
+
+            if (method_code == 1) {
+                for (usize j = 0u; j < run_len; ++j) {
+                    if (ma[j]) fill_kind[j] = u8{1};
+                }
+            } else {
+                i64 last_good = -1;
+                for (usize j = 0u; j < run_len; ++j) {
+                    if (!orig_miss[j]) last_good = as<i64>(j);
+                    prev_idx[j] = last_good;
+                }
+                i64 next_good = -1;
+                for (usize j = run_len; j > 0u; --j) {
+                    const usize jj = j - 1u;
+                    if (!orig_miss[jj]) next_good = as<i64>(jj);
+                    next_idx[jj] = next_good;
+                }
+                for (usize j = 0u; j < run_len; ++j) {
+                    if (!ma[j]) continue;
+                    i64 chosen = -1;
+                    if (method_code == 2) chosen = prev_idx[j];
+                    else if (method_code == 3) chosen = next_idx[j];
+                    else {
+                        const i64 pi = prev_idx[j], ni = next_idx[j];
+                        if (pi >= 0 && ni >= 0) {
+                            const f64 dp = s_vec[j] - s_vec[as<usize>(pi)];
+                            const f64 dn = s_vec[as<usize>(ni)] - s_vec[j];
+                            chosen = (dn <= dp) ? ni : pi;
+                        } else {
+                            chosen = (pi >= 0) ? pi : ni;
+                        }
+                    }
+                    if (chosen >= 0) src_lin[j] = as<i64>(lin_at(as<usize>(chosen)));
+                }
+            }
+
+            if (end_mode != 0 && (ind_beg > 0u || ind_end + 1u < run_len)) {
+                auto apply_end = [&](usize j, bool leading) {
+                    if (!ma[j] && !orig_miss[j]) return;
+                    if (end_mode == 1) {
+                        src_lin[j] = as<i64>(lin_at(j));
+                        fill_kind[j] = u8{0};
+                    } else if (end_mode == 2) {
+                        src_lin[j] = as<i64>(lin_at(leading ? ind_beg : ind_end));
+                        fill_kind[j] = u8{0};
+                    } else if (end_mode == 3) {
+                        src_lin[j] = as<i64>(lin_at(leading ? j : ind_end));
+                        fill_kind[j] = u8{0};
+                    } else if (end_mode == 4) {
+                        src_lin[j] = as<i64>(lin_at(leading ? ind_beg : j));
+                        fill_kind[j] = u8{0};
+                    } else if (end_mode == 5) {
+                        fill_kind[j] = u8{2};
+                    }
+                };
+                for (usize j = 0u; j < ind_beg; ++j) apply_end(j, true);
+                for (usize j = ind_end + 1u; j < run_len; ++j) apply_end(j, false);
+            }
+        }
+
+        for (usize j = 0u; j < run_len; ++j) {
+            const usize lin = lin_at(j);
+            out_src_lin[lin] = src_lin[j];
+            out_fill_kind[lin] = fill_kind[j];
         }
     }
     return Error{};

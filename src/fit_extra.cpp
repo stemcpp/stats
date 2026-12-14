@@ -42,6 +42,99 @@ inline f64 z_norm_crit(f64 alpha) noexcept {
     return -norm_inv(0.5 * alpha, 0.0, 1.0);
 }
 
+inline f64 trigamma_exact(f64 x) noexcept {
+    f64 s = 0.0;
+    while (x < 10.0) {
+        s += 1.0 / (x * x);
+        x += 1.0;
+    }
+    const f64 inv = 1.0 / x;
+    const f64 inv2 = inv * inv;
+    return s + inv + 0.5 * inv2 +
+           (inv2 * inv) *
+               (1.0 / 6.0 -
+                inv2 * (1.0 / 30.0 - inv2 * (1.0 / 42.0 - inv2 * (1.0 / 30.0 - inv2 * (5.0 / 66.0)))));
+}
+
+inline bool invert_sym_2x2(f64 h00, f64 h01, f64 h11, f64 out[4]) noexcept {
+    const f64 det = h00 * h11 - h01 * h01;
+    if (keel::abs(det) <= 1e-300 || !is_finite(det)) {
+        return false;
+    }
+    const f64 inv = 1.0 / det;
+    if (!is_finite(inv)) {
+        return false;
+    }
+    out[0] = h11 * inv;
+    out[1] = -h01 * inv;
+    out[2] = -h01 * inv;
+    out[3] = h00 * inv;
+    return true;
+}
+
+inline bool invert_sym_3x3(const f64 h[3][3], f64 out[9]) noexcept {
+    const f64 c00 = h[1][1] * h[2][2] - h[1][2] * h[2][1];
+    const f64 c01 = -(h[1][0] * h[2][2] - h[1][2] * h[2][0]);
+    const f64 c02 = h[1][0] * h[2][1] - h[1][1] * h[2][0];
+    const f64 det = h[0][0] * c00 + h[0][1] * c01 + h[0][2] * c02;
+    if (keel::abs(det) <= 1e-300 || !is_finite(det)) {
+        return false;
+    }
+    const f64 inv = 1.0 / det;
+    if (!is_finite(inv)) {
+        return false;
+    }
+    out[0] = c00 * inv;
+    out[1] = c01 * inv;
+    out[2] = c02 * inv;
+    out[3] = c01 * inv;
+    out[4] = (h[0][0] * h[2][2] - h[0][2] * h[2][0]) * inv;
+    out[5] = -(h[0][0] * h[2][1] - h[0][1] * h[2][0]) * inv;
+    out[6] = c02 * inv;
+    out[7] = out[5];
+    out[8] = (h[0][0] * h[1][1] - h[0][1] * h[1][0]) * inv;
+    return true;
+}
+
+inline bool gam_cens_moments(f64 a, f64 z, f64& r, f64& m1, f64& m2) noexcept {
+    const f64 s = max(1.0, keel::sqrt(a));
+    const f64 t_ref = max(z, a - 1.0);
+    const f64 log_ref = (a - 1.0) * keel::log(t_ref) - t_ref;
+    constexpr f64 kH = 0.04;
+    f64 i0 = 0.0;
+    f64 i1 = 0.0;
+    f64 i2 = 0.0;
+    for (i32 k = -90; k <= 90; ++k) {
+        const f64 tau = as<f64>(k) * kH;
+        const f64 arg = 0.5 * keel::kPi * keel::sinh(tau);
+        if (keel::abs(arg) > 18.0) {
+            continue;
+        }
+        const f64 e2 = keel::exp(2.0 * arg);
+        const f64 t = z + s * e2;
+        if (!is_finite(t) || !(t > 0.0)) {
+            continue;
+        }
+        const f64 lt = keel::log(t);
+        const f64 log_f = (a - 1.0) * lt - t - log_ref;
+        if (log_f < -700.0) {
+            continue;
+        }
+        const f64 dt = s * e2 * keel::kPi * keel::cosh(tau) * kH;
+        const f64 w = keel::exp(log_f) * dt;
+        i0 += w;
+        i1 += w * lt;
+        i2 += w * lt * lt;
+    }
+    if (!(i0 > 0.0) || !is_finite(i0)) {
+        return false;
+    }
+    r = keel::exp((a - 1.0) * keel::log(z) - z - log_ref) / i0;
+    m1 = i1 / i0;
+    m2 = i2 / i0;
+    return is_finite(r) && is_finite(m1) && is_finite(m2);
+}
+
 f64 explike_impl(f64 mu, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq) noexcept {
     const f64 nanv = keel::kNaN;
     const usize n = x.size();
@@ -589,28 +682,119 @@ Result<LognlikeResult> lognlike_with_avar(f64 mu, f64 sigma, ArrayRef<f64> x, Ar
     return res;
 }
 
-f64 gamlike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
+f64 gamlike(f64 a, f64 b, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq) noexcept {
     const usize n = x.size();
     if (n == 0) {
         return keel::kInf;
     }
-    if (!(a > 0.0) || !(b > 0.0)) {
+    if (!(a > 0.0) || !(b > 0.0) || !is_finite(a) || !is_finite(b)) {
         return keel::kNaN;
     }
-    f64 sum_log_x = 0.0;
-    f64 sx = 0.0;
+    const bool use_c = !cens.empty();
+    const bool use_f = !freq.empty();
+    if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
+        return keel::kNaN;
+    }
+    const f64 lg_a = stem::specfun::gammaln(a);
+    const f64 a_lb = a * keel::log(b);
+    f64 nl = 0.0;
+    bool any = false;
     for (usize i = 0; i < n; ++i) {
-        if (is_nan(x[i])) {
+        const f64 w = use_f ? freq[i] : 1.0;
+        if (!(w >= 0.0) || !is_finite(w)) {
             return keel::kNaN;
         }
-        if (x[i] <= 0.0) {
+        if (w == 0.0) {
+            continue;
+        }
+        const f64 xi = x[i];
+        if (is_nan(xi)) {
+            return keel::kNaN;
+        }
+        if (xi <= 0.0) {
             return keel::kInf;
         }
-        sum_log_x += keel::log(x[i]);
-        sx += x[i];
+        any = true;
+        const bool is_cens = use_c && (cens[i] != 0u);
+        if (!is_cens) {
+            nl += w * (-(a - 1.0) * keel::log(xi) + xi / b + a_lb + lg_a);
+        } else {
+            const f64 q = stem::specfun::gammainc_upper(xi / b, a);
+            if (!(q > 0.0)) {
+                return keel::kInf;
+            }
+            nl -= w * keel::log(q);
+        }
     }
-    const f64 nd = as<f64>(n);
-    return -(a - 1.0) * sum_log_x + sx / b + nd * a * keel::log(b) + nd * stem::specfun::gammaln(a);
+    return any ? nl : 0.0;
+}
+
+Result<Like2Result> gamlike_with_avar(f64 a, f64 b, ArrayRef<f64> x, ArrayRef<u8> cens,
+                                      ArrayRef<f64> freq) noexcept {
+    const usize n = x.size();
+    if (n == 0 || !(a > 0.0) || !(b > 0.0) || !is_finite(a) || !is_finite(b)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool use_c = !cens.empty();
+    const bool use_f = !freq.empty();
+    if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const f64 lg_a = stem::specfun::gammaln(a);
+    const f64 a_lb = a * keel::log(b);
+    const f64 tri_a = trigamma_exact(a);
+    const f64 inv_b = 1.0 / b;
+    const f64 inv_b2 = inv_b * inv_b;
+    const f64 inv_b3 = inv_b2 * inv_b;
+    f64 nl = 0.0;
+    f64 h00 = 0.0;
+    f64 h01 = 0.0;
+    f64 h11 = 0.0;
+    bool any = false;
+    for (usize i = 0; i < n; ++i) {
+        const f64 w = use_f ? freq[i] : 1.0;
+        if (!(w >= 0.0) || !is_finite(w)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        if (w == 0.0) {
+            continue;
+        }
+        const f64 xi = x[i];
+        if (!(xi > 0.0) || !is_finite(xi)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        any = true;
+        const bool is_cens = use_c && (cens[i] != 0u);
+        if (!is_cens) {
+            nl += w * (-(a - 1.0) * keel::log(xi) + xi * inv_b + a_lb + lg_a);
+            h00 += w * tri_a;
+            h01 += w * inv_b;
+            h11 += w * (-a * inv_b2 + 2.0 * xi * inv_b3);
+        } else {
+            const f64 z = xi * inv_b;
+            const f64 q = stem::specfun::gammainc_upper(z, a);
+            if (!(q > 0.0)) {
+                return Error{ErrorCode::InvalidArgument};
+            }
+            nl -= w * keel::log(q);
+            f64 r = 0.0, m1 = 0.0, m2 = 0.0;
+            if (!gam_cens_moments(a, z, r, m1, m2)) {
+                return Error{ErrorCode::Singular};
+            }
+            h00 += w * (tri_a - (m2 - m1 * m1));
+            h01 += w * (-(z * inv_b) * r * (keel::log(z) - m1));
+            h11 += w * ((r * z * inv_b2) * (a + 1.0 - z + z * r));
+        }
+    }
+    if (!any || !is_finite(nl)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    Like2Result res{};
+    res.nll = nl;
+    if (!invert_sym_2x2(h00, h01, h11, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
 }
 
 f64 betalike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
@@ -632,6 +816,32 @@ f64 betalike(f64 a, f64 b, ArrayRef<f64> x) noexcept {
     }
     const f64 log_beta = stem::specfun::betaln(a, b);
     return -(a - 1.0) * sum_log - (b - 1.0) * sum_log1m + as<f64>(n) * log_beta;
+}
+
+Result<Like2Result> betalike_with_avar(f64 a, f64 b, ArrayRef<f64> x) noexcept {
+    const f64 nl = betalike(a, b, x);
+    if (!is_finite(nl) || x.empty()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const f64 psi_ab = stem::specfun::psi(a + b);
+    const f64 d0 = stem::specfun::psi(a) - psi_ab;
+    const f64 d1 = stem::specfun::psi(b) - psi_ab;
+    f64 i00 = 0.0;
+    f64 i01 = 0.0;
+    f64 i11 = 0.0;
+    for (usize i = 0; i < x.size(); ++i) {
+        const f64 g0 = d0 - keel::log(x[i]);
+        const f64 g1 = d1 - keel::log1p(-x[i]);
+        i00 += g0 * g0;
+        i01 += g0 * g1;
+        i11 += g1 * g1;
+    }
+    Like2Result res{};
+    res.nll = nl;
+    if (!invert_sym_2x2(i00, i01, i11, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
 }
 
 f64 wbllike(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens,
@@ -671,6 +881,60 @@ f64 wbllike(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens,
     return nl;
 }
 
+Result<Like2Result> wbllike_with_avar(f64 scale, f64 shape, ArrayRef<f64> x, ArrayRef<u8> cens,
+                                      ArrayRef<f64> freq) noexcept {
+    const usize n = x.size();
+    if (n == 0 || !(scale > 0.0) || !(shape > 0.0) || !is_finite(scale) || !is_finite(shape)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool use_c = !cens.empty();
+    const bool use_f = !freq.empty();
+    if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const f64 inv_a = 1.0 / scale;
+    const f64 inv_a2 = inv_a * inv_a;
+    const f64 inv_b2 = 1.0 / (shape * shape);
+    const f64 log_a = keel::log(scale);
+    const f64 log_b = keel::log(shape);
+    f64 nl = 0.0;
+    f64 h00 = 0.0;
+    f64 h01 = 0.0;
+    f64 h11 = 0.0;
+    bool any = false;
+    for (usize i = 0; i < n; ++i) {
+        const f64 w = use_f ? freq[i] : 1.0;
+        if (!(w >= 0.0) || !is_finite(w)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        if (w == 0.0) {
+            continue;
+        }
+        const f64 xi = x[i];
+        if (!(xi > 0.0) || !is_finite(xi)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        any = true;
+        const f64 lx = keel::log(xi);
+        const f64 lt = lx - log_a;
+        const f64 t = keel::exp(shape * lt);
+        const f64 u = (use_c && cens[i] != 0u) ? 0.0 : 1.0;
+        nl += w * (u * (-log_b + shape * log_a - (shape - 1.0) * lx) + t);
+        h00 += w * (-u * shape * inv_a2 + shape * (shape + 1.0) * inv_a2 * t);
+        h11 += w * (u * inv_b2 + t * lt * lt);
+        h01 += w * (u * inv_a - (1.0 + shape * lt) * inv_a * t);
+    }
+    if (!any || !is_finite(nl)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    Like2Result res{};
+    res.nll = nl;
+    if (!invert_sym_2x2(h00, h01, h11, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
+}
+
 f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> freq) noexcept {
     const usize n = x.size();
     if (n == 0) {
@@ -706,6 +970,57 @@ f64 evlike(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens, ArrayRef<f64> 
         }
     }
     return nl;
+}
+
+Result<Like2Result> evlike_with_avar(f64 mu, f64 sigma, ArrayRef<f64> x, ArrayRef<u8> cens,
+                                     ArrayRef<f64> freq) noexcept {
+    const usize n = x.size();
+    if (n == 0 || !(sigma > 0.0) || !is_finite(sigma) || !is_finite(mu)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const bool use_c = !cens.empty();
+    const bool use_f = !freq.empty();
+    if ((use_c && cens.size() != n) || (use_f && freq.size() != n)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const f64 inv_s = 1.0 / sigma;
+    const f64 inv_s2 = inv_s * inv_s;
+    const f64 log_s = keel::log(sigma);
+    f64 nl = 0.0;
+    f64 h00 = 0.0;
+    f64 h01 = 0.0;
+    f64 h11 = 0.0;
+    bool any = false;
+    for (usize i = 0; i < n; ++i) {
+        const f64 w = use_f ? freq[i] : 1.0;
+        if (!(w >= 0.0) || !is_finite(w)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        if (w == 0.0) {
+            continue;
+        }
+        const f64 xi = x[i];
+        if (!is_finite(xi)) {
+            return Error{ErrorCode::InvalidArgument};
+        }
+        any = true;
+        const f64 z = (xi - mu) * inv_s;
+        const f64 ez = keel::exp(z);
+        const f64 u = (use_c && cens[i] != 0u) ? 0.0 : 1.0;
+        nl += w * (u * (log_s - z) + ez);
+        h00 += w * ez * inv_s2;
+        h01 += w * (-u + (z + 1.0) * ez) * inv_s2;
+        h11 += w * (-u - 2.0 * u * z + z * (z + 2.0) * ez) * inv_s2;
+    }
+    if (!any || !is_finite(nl)) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    Like2Result res{};
+    res.nll = nl;
+    if (!invert_sym_2x2(h00, h01, h11, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
 }
 
 f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
@@ -747,6 +1062,59 @@ f64 gevlike(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
     return as<f64>(n) * keel::log(sigma) + (1.0 / k + 1.0) * slog_t + st_invk;
 }
 
+Result<Like3Result> gevlike_with_avar(f64 k, f64 sigma, f64 mu, ArrayRef<f64> x) noexcept {
+    const f64 nl = gevlike(k, sigma, mu, x);
+    if (!is_finite(nl) || x.empty()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    Like3Result res{};
+    res.nll = nl;
+    if (keel::abs(k) < 1e-6) {
+        fill_fd_avar3(res.avar, k, sigma, mu, nl,
+                      [&](f64 pk, f64 ps, f64 pm) noexcept { return gevlike(pk, ps, pm, x); });
+        return res;
+    }
+    const usize n = x.size();
+    const f64 inv_s = 1.0 / sigma;
+    const f64 inv_s2 = inv_s * inv_s;
+    const f64 inv_k = 1.0 / k;
+    const f64 inv_k2 = inv_k * inv_k;
+    const f64 inv_k3 = inv_k2 * inv_k;
+    f64 h[3][3]{};
+    h[1][1] = -as<f64>(n) * inv_s2;
+    for (usize i = 0; i < n; ++i) {
+        const f64 z = (x[i] - mu) * inv_s;
+        const f64 kz = k * z;
+        const f64 t = 1.0 + kz;
+        const f64 lt = keel::log1p(kz);
+        const f64 u = z / t;
+        const f64 inv_t = 1.0 / t;
+        const f64 w = keel::exp(-lt * inv_k);
+        const f64 pk = lt * inv_k2 - u * inv_k;
+        const f64 ps = u * inv_s;
+        const f64 pm = inv_s * inv_t;
+        const f64 pkk = -2.0 * lt * inv_k3 + 2.0 * u * inv_k2 + u * u * inv_k;
+        const f64 pss = -u * (1.0 + inv_t) * inv_s2;
+        const f64 pmm = k * inv_s2 * inv_t * inv_t;
+        const f64 pks = -u * u * inv_s;
+        const f64 pkm = -u * inv_s * inv_t;
+        const f64 psm = -inv_s2 * inv_t * inv_t;
+        h[0][0] += 2.0 * lt * inv_k3 - 2.0 * u * inv_k2 - (1.0 + inv_k) * u * u + w * (pkk + pk * pk);
+        h[1][1] += (k + 1.0) * u * (1.0 + inv_t) * inv_s2 + w * (pss + ps * ps);
+        h[2][2] += -(k + 1.0) * k * inv_s2 * inv_t * inv_t + w * (pmm + pm * pm);
+        h[0][1] += (-u + (k + 1.0) * u * u) * inv_s + w * (pks + pk * ps);
+        h[0][2] += (-1.0 + (k + 1.0) * u) * inv_s * inv_t + w * (pkm + pk * pm);
+        h[1][2] += (k + 1.0) * inv_s2 * inv_t * inv_t + w * (psm + ps * pm);
+    }
+    h[1][0] = h[0][1];
+    h[2][0] = h[0][2];
+    h[2][1] = h[1][2];
+    if (!invert_sym_3x3(h, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
+}
+
 f64 gplike(f64 k, f64 sigma, ArrayRef<f64> x) noexcept {
     const usize n = x.size();
     if (n == 0) {
@@ -780,6 +1148,48 @@ f64 gplike(f64 k, f64 sigma, ArrayRef<f64> x) noexcept {
         slog_t += keel::log1p(kz);
     }
     return as<f64>(n) * keel::log(sigma) + (1.0 / k + 1.0) * slog_t;
+}
+
+Result<Like2Result> gplike_with_avar(f64 k, f64 sigma, ArrayRef<f64> x) noexcept {
+    const f64 nl = gplike(k, sigma, x);
+    if (!is_finite(nl) || x.empty()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize n = x.size();
+    const f64 inv_s = 1.0 / sigma;
+    const f64 inv_s2 = inv_s * inv_s;
+    f64 h00 = 0.0;
+    f64 h01 = 0.0;
+    f64 h11 = -as<f64>(n) * inv_s2;
+    if (keel::abs(k) < 1e-7) {
+        for (usize i = 0; i < n; ++i) {
+            const f64 z = x[i] * inv_s;
+            const f64 z2 = z * z;
+            h00 += (2.0 / 3.0) * z2 * z - z2;
+            h01 += (-z + z2) * inv_s;
+            h11 += 2.0 * z * inv_s2;
+        }
+    } else {
+        const f64 inv_k = 1.0 / k;
+        const f64 inv_k2 = inv_k * inv_k;
+        const f64 inv_k3 = inv_k2 * inv_k;
+        for (usize i = 0; i < n; ++i) {
+            const f64 z = x[i] * inv_s;
+            const f64 kz = k * z;
+            const f64 t = 1.0 + kz;
+            const f64 lt = keel::log1p(kz);
+            const f64 u = z / t;
+            h00 += 2.0 * lt * inv_k3 - 2.0 * u * inv_k2 - (1.0 + inv_k) * u * u;
+            h01 += (-u + (k + 1.0) * u * u) * inv_s;
+            h11 += (k + 1.0) * u * (1.0 + 1.0 / t) * inv_s2;
+        }
+    }
+    Like2Result res{};
+    res.nll = nl;
+    if (!invert_sym_2x2(h00, h01, h11, res.avar)) {
+        return Error{ErrorCode::Singular};
+    }
+    return res;
 }
 
 } // namespace stem::stats

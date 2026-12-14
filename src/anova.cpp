@@ -260,15 +260,19 @@ Result<KruskalResult> kruskal_wallis(ArrayRef<f64> values, ArrayRef<usize> group
     return out;
 }
 
-Result<FriedmanResult> friedman(MatRef<f64> x, i32 reps, Allocator* alloc) {
+Result<FriedmanResult> friedman(MatRef<f64> x, i32 reps, Allocator* alloc, Array<f64>* out_meanranks) {
     const f64 nan = Limits<f64>::quiet_nan();
-    FriedmanResult out{nan, nan, 0.0};
+    FriedmanResult out{};
+    out.p = nan;
+    out.q = nan;
     if (reps < 1) return Error{ErrorCode::InvalidArgument};
     const usize rows = x.rows();
     const usize cols = x.cols();
 
     const usize r_cnt = as<usize>(reps);
-    if (cols < 2u || rows < 2u * r_cnt || (rows % r_cnt) != 0u) return out;
+    if (cols < 2u || rows < 2u * r_cnt || (rows % r_cnt) != 0u) {
+        return Error{ErrorCode::InvalidArgument};
+    }
 
     const usize n_blocks = rows / r_cnt;
     if (mul_overflows(r_cnt, cols)) return Error{ErrorCode::InvalidArgument};
@@ -320,11 +324,34 @@ Result<FriedmanResult> friedman(MatRef<f64> x, i32 reps, Allocator* alloc) {
     const f64 kd = as<f64>(cols);
     const f64 rd = as<f64>(r_cnt);
     const f64 md = rd * kd;
+    const f64 rmean = 0.5 * (md + 1.0);
     f64 sum_rj2 = 0.0;
-    for (usize c = 0; c < cols; ++c) sum_rj2 += rj[c] * rj[c];
+    f64 ss_cols = 0.0;
+    if (out_meanranks != nullptr) {
+        out_meanranks->resize(cols);
+    }
+    for (usize c = 0; c < cols; ++c) {
+        sum_rj2 += rj[c] * rj[c];
+        const f64 mr_c = rj[c] / (nd * rd);
+        if (out_meanranks != nullptr) {
+            (*out_meanranks)[c] = mr_c;
+        }
+        const f64 d = mr_c - rmean;
+        ss_cols += nd * rd * d * d;
+    }
 
+    const f64 ss_tot = nd * md * (md * md - 1.0) / 12.0 - tie_term / 12.0;
+    const f64 ss_err = max(0.0, ss_tot - ss_cols);
     const f64 df = kd - 1.0;
     out.df = df;
+    out.ss_cols = ss_cols;
+    out.ss_err = ss_err;
+    out.ss_tot = ss_tot;
+    out.df_err = nd * md - nd - kd + 1.0;
+    out.df_tot = nd * md - 1.0;
+    out.n_blocks = nd;
+    out.sigma = (nd * (md - 1.0) > 0.0 && ss_tot >= 0.0) ? keel::sqrt(ss_tot / (nd * (md - 1.0))) : nan;
+
     f64 q = (12.0 / (nd * kd * rd * rd * (md + 1.0))) * sum_rj2 - 3.0 * nd * (md + 1.0);
     const f64 c_tie = 1.0 - tie_term / (nd * md * (md * md - 1.0));
     if (!(c_tie > 0.0)) {

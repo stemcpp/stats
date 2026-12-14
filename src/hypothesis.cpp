@@ -803,7 +803,7 @@ Result<JbTestResult> jbtest(ArrayRef<f64> x, f64 alpha, f64 mctol, Allocator* al
 }
 
 Result<SignTestResult> signtest(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 alpha,
-                                TestTail tail) noexcept {
+                                TestTail tail, RankMethod method) noexcept {
     const bool paired = !y.empty();
     if (paired && y.size() != x.size()) {
         return Error{ErrorCode::InvalidArgument};
@@ -826,19 +826,32 @@ Result<SignTestResult> signtest(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 al
         }
     }
 
+    const f64 qnan = Limits<f64>::quiet_nan();
     f64 p = 1.0;
+    f64 zval = qnan;
+    const bool use_exact = (method == RankMethod::Exact)
+                               ? true
+                               : (method == RankMethod::Approximate ? false : (n_eff < 100));
     if (n_eff > 0) {
-        const f64 cdf_le = bino_cdf(as<f64>(n_pos), as<f64>(n_eff), 0.5);
-        const f64 cdf_lt = (n_pos > 0) ? bino_cdf(as<f64>(n_pos - 1), as<f64>(n_eff), 0.5) : 0.0;
-        const f64 p_left = cdf_le;
-        const f64 p_right = 1.0 - cdf_lt;
-        switch (tail) {
-            case TestTail::Both: p = min(1.0, 2.0 * min(p_left, p_right)); break;
-            case TestTail::Right: p = p_right; break;
-            case TestTail::Left: p = p_left; break;
+        if (use_exact) {
+            const f64 cdf_le = bino_cdf(as<f64>(n_pos), as<f64>(n_eff), 0.5);
+            const f64 cdf_lt = (n_pos > 0) ? bino_cdf(as<f64>(n_pos - 1), as<f64>(n_eff), 0.5) : 0.0;
+            const f64 p_left = cdf_le;
+            const f64 p_right = 1.0 - cdf_lt;
+            switch (tail) {
+                case TestTail::Both: p = min(1.0, 2.0 * min(p_left, p_right)); break;
+                case TestTail::Right: p = p_right; break;
+                case TestTail::Left: p = p_left; break;
+            }
+        } else {
+            const f64 dn = as<f64>(n_eff);
+            const i64 n_diff = 2 * n_pos - n_eff;
+            const f64 cc_sgn = (n_diff > 0) ? 1.0 : ((n_diff < 0) ? -1.0 : 0.0);
+            zval = (as<f64>(n_pos) - 0.5 * dn - 0.5 * cc_sgn) / keel::sqrt(0.25 * dn);
+            p = tail_from_cdf(norm_cdf(zval, 0.0, 1.0), tail);
         }
     }
-    return SignTestResult{p, (p < alpha) ? 1 : 0, n_pos};
+    return SignTestResult{p, (p < alpha) ? 1 : 0, n_pos, zval};
 }
 
 Result<FisherTestResult> fishertest(f64 a, f64 b, f64 c, f64 d, f64 alpha, TestTail tail,
@@ -910,26 +923,9 @@ Result<FisherTestResult> fishertest(f64 a, f64 b, f64 c, f64 d, f64 alpha, TestT
     if (a > 0.0 && b > 0.0 && c > 0.0 && d > 0.0) {
         const f64 log_or = keel::log(odds);
         const f64 se = keel::sqrt(1.0 / a + 1.0 / b + 1.0 / c + 1.0 / d);
-        switch (tail) {
-            case TestTail::Both: {
-                const f64 zcrit = norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0);
-                ci_lo = keel::exp(log_or - zcrit * se);
-                ci_hi = keel::exp(log_or + zcrit * se);
-                break;
-            }
-            case TestTail::Right: {
-                const f64 zc = norm_inv(1.0 - alpha, 0.0, 1.0);
-                ci_lo = keel::exp(log_or - zc * se);
-                ci_hi = inf_v;
-                break;
-            }
-            case TestTail::Left: {
-                const f64 zc = norm_inv(1.0 - alpha, 0.0, 1.0);
-                ci_lo = 0.0;
-                ci_hi = keel::exp(log_or + zc * se);
-                break;
-            }
-        }
+        const f64 zcrit = norm_inv(1.0 - 0.5 * alpha, 0.0, 1.0);
+        ci_lo = keel::exp(log_or - zcrit * se);
+        ci_hi = keel::exp(log_or + zcrit * se);
     }
     return FisherTestResult{(p < alpha) ? 1 : 0, p, odds, ci_lo, ci_hi};
 }
@@ -1141,32 +1137,44 @@ Result<VarTestNResult> vartestn(ArrayRef<f64> x, ArrayRef<f64> group, VarTestNMe
     return VarTestNResult{p, f_stat, df1, df2};
 }
 
-Result<RunsTestResult> runstest(ArrayRef<f64> x, f64 threshold, f64 alpha, TestTail tail,
-                                bool exact, Allocator* alloc) {
+Result<RunsTestResult> runstest_ex(ArrayRef<f64> x, f64 threshold, f64 alpha, TestTail tail,
+                                   RankMethod method, bool is_ud, Allocator* alloc) {
     ArenaTemp scratch = get_scratch(alloc);
-    f64 v = threshold;
-    if (is_nan(v)) {
-        Array<f64> sorted(scratch.allocator());
-        sorted.reserve(x.size());
-        for (usize i = 0; i < x.size(); ++i) {
-            if (!is_nan(x[i])) {
-                sorted.push_back(x[i]);
-            }
-        }
-        v = sorted.empty() ? 0.0 : median_inplace(sorted.data(), sorted.size());
-    }
-
     Array<i32> bin(scratch.allocator());
     bin.reserve(x.size());
-    for (usize i = 0; i < x.size(); ++i) {
-        if (is_nan(x[i])) {
-            continue;
+    usize n_finite = 0;
+
+    if (is_ud) {
+        Array<f64> fx(scratch.allocator());
+        fx.reserve(x.size());
+        for (usize i = 0; i < x.size(); ++i) {
+            if (!is_nan(x[i])) fx.push_back(x[i]);
         }
-        if (x[i] > v) {
-            bin.push_back(1);
-        } else if (x[i] < v) {
-            bin.push_back(0);
+        n_finite = fx.size();
+        for (usize i = 1; i < n_finite; ++i) {
+            const f64 d = fx[i] - fx[i - 1];
+            if (d > 0.0) bin.push_back(1);
+            else if (d < 0.0) bin.push_back(0);
         }
+    } else {
+        f64 v = threshold;
+        if (is_nan(v)) {
+            f64 sum = 0.0;
+            usize cnt = 0;
+            for (usize i = 0; i < x.size(); ++i) {
+                if (!is_nan(x[i])) {
+                    sum += x[i];
+                    ++cnt;
+                }
+            }
+            v = (cnt > 0) ? (sum / as<f64>(cnt)) : 0.0;
+        }
+        for (usize i = 0; i < x.size(); ++i) {
+            if (is_nan(x[i])) continue;
+            if (x[i] > v) bin.push_back(1);
+            else if (x[i] < v) bin.push_back(0);
+        }
+        n_finite = bin.size();
     }
 
     i32 n1 = 0;
@@ -1174,11 +1182,8 @@ Result<RunsTestResult> runstest(ArrayRef<f64> x, f64 threshold, f64 alpha, TestT
     i32 runs = 0;
     i32 prev = -1;
     for (usize i = 0; i < bin.size(); ++i) {
-        if (bin[i] != 0) {
-            ++n1;
-        } else {
-            ++n0;
-        }
+        if (bin[i] != 0) ++n1;
+        else ++n0;
         if (bin[i] != prev) {
             ++runs;
             prev = bin[i];
@@ -1190,20 +1195,65 @@ Result<RunsTestResult> runstest(ArrayRef<f64> x, f64 threshold, f64 alpha, TestT
         return RunsTestResult{qnan, 0, runs, n1, n0, qnan};
     }
 
+    f64 mu = 0.0;
+    f64 vr = 0.0;
+    if (is_ud) {
+        const f64 dn = as<f64>(n_finite);
+        mu = (2.0 * dn - 1.0) / 3.0;
+        vr = (16.0 * dn - 29.0) / 90.0;
+    } else {
+        const f64 dn1 = as<f64>(n1);
+        const f64 dn0 = as<f64>(n0);
+        const f64 nd = dn1 + dn0;
+        mu = 2.0 * dn1 * dn0 / nd + 1.0;
+        vr = 2.0 * dn1 * dn0 * (2.0 * dn1 * dn0 - nd) / (nd * nd * (nd - 1.0));
+    }
+    const f64 sd = keel::sqrt(max(vr, 0.0));
+    f64 cc = 0.0;
+    if (as<f64>(runs) > mu) cc = 0.5;
+    else if (as<f64>(runs) < mu) cc = -0.5;
+    const f64 zval = (sd > 0.0) ? ((as<f64>(runs) - mu - cc) / sd) : 0.0;
+
+    const bool use_exact = (method == RankMethod::Exact)
+                               ? true
+                               : (method == RankMethod::Approximate ? false
+                                                                    : (is_ud ? (n_finite <= 10) : (n1 + n0 <= 10)));
+
     f64 p = 1.0;
-    f64 zval = qnan;
-    if (exact) {
+    if (use_exact && is_ud && n_finite >= 2 && n_finite <= 25) {
+        Array<f64> cur(n_finite + 1, 0.0, scratch.allocator());
+        Array<f64> nxt(n_finite + 1, 0.0, scratch.allocator());
+        cur[1] = 1.0;
+        for (usize n = 3; n <= n_finite; ++n) {
+            for (usize r = 0; r <= n; ++r) nxt[r] = 0.0;
+            for (usize r = 1; r <= n - 1; ++r) {
+                const f64 c0 = cur[r];
+                const f64 c1 = cur[r - 1];
+                const f64 c2 = (r >= 2) ? cur[r - 2] : 0.0;
+                const f64 dn_r = as<f64>(n - r);
+                nxt[r] = (as<f64>(r) * c0 + 2.0 * c1 + dn_r * c2) / as<f64>(n);
+            }
+            for (usize r = 0; r <= n; ++r) cur[r] = nxt[r];
+        }
+        f64 cdf_le = 0.0;
+        f64 cdf_ge = 0.0;
+        for (usize r = 1; r < n_finite; ++r) {
+            if (as<i32>(r) <= runs) cdf_le += cur[r];
+            if (as<i32>(r) >= runs) cdf_ge += cur[r];
+        }
+        switch (tail) {
+            case TestTail::Both: p = min(1.0, 2.0 * min(cdf_le, cdf_ge)); break;
+            case TestTail::Right: p = cdf_ge; break;
+            case TestTail::Left: p = cdf_le; break;
+        }
+    } else if (use_exact && !is_ud) {
         const i32 total = n1 + n0;
         f64 cdf_le = 0.0;
         f64 cdf_ge = 0.0;
         for (i32 r = 2; r <= total; ++r) {
             const f64 pr = exact_runs_pmf(r, n1, n0);
-            if (r <= runs) {
-                cdf_le += pr;
-            }
-            if (r >= runs) {
-                cdf_ge += pr;
-            }
+            if (r <= runs) cdf_le += pr;
+            if (r >= runs) cdf_ge += pr;
         }
         switch (tail) {
             case TestTail::Both: p = min(1.0, 2.0 * min(cdf_le, cdf_ge)); break;
@@ -1211,23 +1261,16 @@ Result<RunsTestResult> runstest(ArrayRef<f64> x, f64 threshold, f64 alpha, TestT
             case TestTail::Left: p = cdf_le; break;
         }
     } else {
-        const f64 dn1 = as<f64>(n1);
-        const f64 dn0 = as<f64>(n0);
-        const f64 nd = dn1 + dn0;
-        const f64 mu = 2.0 * dn1 * dn0 / nd + 1.0;
-        const f64 vr = 2.0 * dn1 * dn0 * (2.0 * dn1 * dn0 - nd) / (nd * nd * (nd - 1.0));
-        const f64 sd = keel::sqrt(max(vr, 0.0));
-        f64 cc = 0.0;
-        if (as<f64>(runs) > mu) {
-            cc = 0.5;
-        } else if (as<f64>(runs) < mu) {
-            cc = -0.5;
-        }
-        zval = (sd > 0.0) ? ((as<f64>(runs) - mu - cc) / sd) : 0.0;
         p = tail_from_cdf(norm_cdf(zval, 0.0, 1.0), tail);
     }
 
     return RunsTestResult{p, (p < alpha) ? 1 : 0, runs, n1, n0, zval};
+}
+
+Result<RunsTestResult> runstest(ArrayRef<f64> x, f64 threshold, f64 alpha, TestTail tail,
+                                bool exact, Allocator* alloc) {
+    return runstest_ex(x, threshold, alpha, tail,
+                       exact ? RankMethod::Exact : RankMethod::Approximate, false, alloc);
 }
 
 Result<RankTestResult> ranksum(ArrayRef<f64> x, ArrayRef<f64> y, f64 alpha, TestTail tail,
@@ -1295,7 +1338,7 @@ Result<RankTestResult> ranksum(ArrayRef<f64> x, ArrayRef<f64> y, f64 alpha, Test
 
     const bool exact = (method == RankMethod::Exact)
                            ? true
-                           : (method == RankMethod::Approximate ? false : (nx_eff < 10 && ny_eff < 10));
+                           : (method == RankMethod::Approximate ? false : (min(nx_eff, ny_eff) < 10 && (nx_eff + ny_eff) < 20));
     f64 p = 1.0;
     f64 zval = qnan;
 
@@ -1375,6 +1418,7 @@ Result<RankTestResult> signrank(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 al
 
     struct DSign {
         f64 absd;
+        f64 epsd;
         i32 sign;
     };
     ArenaTemp scratch = get_scratch(alloc);
@@ -1390,7 +1434,10 @@ Result<RankTestResult> signrank(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 al
         if (d == 0.0) {
             continue;
         }
-        ds.push_back(DSign{keel::abs(d), (d > 0.0) ? 1 : -1});
+        const f64 epsd = (paired || m0 != 0.0)
+                             ? 0.5 * (keel::abs(xi) + keel::abs(yi)) * Limits<f64>::kEpsilon
+                             : 0.0;
+        ds.push_back(DSign{keel::abs(d), epsd, (d > 0.0) ? 1 : -1});
     }
 
     const f64 qnan = Limits<f64>::quiet_nan();
@@ -1409,7 +1456,12 @@ Result<RankTestResult> signrank(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 al
     Array<usize> tie_sizes(scratch.allocator());
     for (usize i = 0; i < n;) {
         usize j = i + 1;
-        while (j < n && ds[ord[j]].absd == ds[ord[i]].absd) {
+        while (j < n) {
+            const DSign& a = ds[ord[i]];
+            const DSign& b = ds[ord[j]];
+            if (keel::abs(b.absd - a.absd) > (a.epsd + b.epsd)) {
+                break;
+            }
             ++j;
         }
         const f64 avg = as<f64>(i + j + 1) * 0.5;
@@ -1485,7 +1537,7 @@ Result<RankTestResult> signrank(ArrayRef<f64> x, ArrayRef<f64> y, f64 m0, f64 al
 }
 
 Result<RankTestResult> ansaribradley(ArrayRef<f64> x, ArrayRef<f64> y, f64 alpha, TestTail tail,
-                                     Allocator* alloc) {
+                                     Allocator* alloc, RankMethod method) {
     const f64 qnan = Limits<f64>::quiet_nan();
     if (x.empty() || y.empty()) {
         return RankTestResult{1.0, 0, 0.0, qnan};
@@ -1532,7 +1584,9 @@ Result<RankTestResult> ansaribradley(ArrayRef<f64> x, ArrayRef<f64> y, f64 alpha
 
     Array<f64> rsorted(total_n, 0.0, scratch.allocator());
     i64 scale = 1;
-    const bool exact_path = (min(m, n) <= 10);
+    const bool exact_path = (method == RankMethod::Exact)
+                                ? true
+                                : (method == RankMethod::Approximate ? false : (min(m, n) <= 10));
     for (usize i = 0; i < total_n;) {
         usize j = i + 1;
         while (j < total_n && items[ord[j]].v == items[ord[i]].v) {

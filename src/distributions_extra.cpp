@@ -866,6 +866,9 @@ f64 nct_cdf(f64 x, f64 nu, f64 delta) noexcept {
     if (!(nu > 0.0) || is_nan(x) || is_nan(delta)) {
         return keel::kNaN;
     }
+    if (is_inf(x)) {
+        return (x > 0.0) ? 1.0 : 0.0;
+    }
     if (delta == 0.0) {
         return t_cdf(x, nu);
     }
@@ -1041,6 +1044,9 @@ f64 ncf_cdf(f64 x, f64 nu1, f64 nu2, f64 delta) noexcept {
     if (x <= 0.0) {
         return 0.0;
     }
+    if (is_inf(x)) {
+        return 1.0;
+    }
     if (delta == 0.0) {
         return f_cdf(x, nu1, nu2);
     }
@@ -1117,7 +1123,7 @@ f64 ncf_inv(f64 p, f64 nu1, f64 nu2, f64 delta) noexcept {
 }
 
 Moments ncf_stat(f64 nu1, f64 nu2, f64 delta) noexcept {
-    if (!(nu1 > 0.0) || !(nu2 > 0.0) || !(delta >= 0.0)) {
+    if (!(nu1 > 0.0) || !(nu2 > 0.0) || is_nan(delta)) {
         return {keel::kNaN, keel::kNaN};
     }
     if (is_inf(nu2)) {
@@ -1145,6 +1151,219 @@ Moments ncf_stat(f64 nu1, f64 nu2, f64 delta) noexcept {
         v = 2.0 * ratio * ratio * num / den;
     }
     return {m, v};
+}
+
+namespace {
+
+inline DistCiBounds nan_bounds(f64 val) noexcept {
+    return {val, keel::kNaN, keel::kNaN};
+}
+
+inline DistCiBounds apply_upper_ci(DistCiBounds r, bool upper) noexcept {
+    if (!upper) return r;
+    return {1.0 - r.val, 1.0 - r.up, 1.0 - r.lo};
+}
+
+inline f64 gam_cdf_da(f64 z, f64 a) noexcept {
+    const f64 h = min(1e-5 * max(1.0, a), 0.25 * a);
+    const f64 h2 = 0.5 * h;
+    const f64 d1 = (gam_cdf(z, a + h2, 1.0) - gam_cdf(z, a - h2, 1.0)) / h;
+    const f64 d2 = (gam_cdf(z, a + h, 1.0) - gam_cdf(z, a - h, 1.0)) / (2.0 * h);
+    return (4.0 * d1 - d2) / 3.0;
+}
+
+} // namespace
+
+DistCiBounds norm_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept {
+    if (!(sigma > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x) || is_nan(mu)) {
+        return nan_bounds(keel::kNaN);
+    }
+    const f64 z = (x - mu) / sigma;
+    const f64 p = norm_cdf(z, 0.0, 1.0);
+    if (is_nan(v11) || is_nan(v12) || is_nan(v22)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 vz = (v11 + (2.0 * v12 + v22 * z) * z) / (sigma * sigma);
+    if (vz < 0.0 || !is_finite(vz)) {
+        if (is_inf(x)) return apply_upper_ci({p, p, p}, upper);
+        return apply_upper_ci(nan_bounds(p), upper);
+    }
+    const f64 hw = zcrit * keel::sqrt(vz);
+    return apply_upper_ci({p, norm_cdf(z - hw, 0.0, 1.0), norm_cdf(z + hw, 0.0, 1.0)}, upper);
+}
+
+DistCiBounds norm_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept {
+    if (!(sigma > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(p) || is_nan(mu) || p < 0.0 || p > 1.0) {
+        return nan_bounds(keel::kNaN);
+    }
+    const f64 z = norm_inv(p, 0.0, 1.0);
+    const f64 x = mu + sigma * z;
+    if (!is_finite(z) || is_nan(v11) || is_nan(v12) || is_nan(v22)) return nan_bounds(x);
+    const f64 vx = v11 + (2.0 * v12 + v22 * z) * z;
+    if (vx < 0.0 || !is_finite(vx)) return nan_bounds(x);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(vx);
+    return {x, x - hw, x + hw};
+}
+
+DistCiBounds logn_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept {
+    if (!(sigma > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x) || is_nan(mu)) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (x <= 0.0) return apply_upper_ci({0.0, 0.0, 0.0}, upper);
+    if (is_inf(x)) return apply_upper_ci({1.0, 1.0, 1.0}, upper);
+    return norm_cdf_ci(keel::log(x), mu, sigma, v11, v12, v22, alpha, upper);
+}
+
+DistCiBounds logn_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept {
+    const DistCiBounds nr = norm_inv_ci(p, mu, sigma, v11, v12, v22, alpha);
+    if (is_nan(nr.val)) return nan_bounds(keel::kNaN);
+    return {keel::exp(nr.val), is_nan(nr.lo) ? keel::kNaN : keel::exp(nr.lo),
+            is_nan(nr.up) ? keel::kNaN : keel::exp(nr.up)};
+}
+
+DistCiBounds exp_cdf_ci(f64 x, f64 mu, f64 v11, f64 alpha, bool upper) noexcept {
+    if (!(mu > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x)) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (x <= 0.0) return apply_upper_ci({0.0, 0.0, 0.0}, upper);
+    if (is_inf(x)) return apply_upper_ci({1.0, 1.0, 1.0}, upper);
+    const f64 z = x / mu;
+    const f64 p = -keel::expm1(-z);
+    if (v11 < 0.0 || !is_finite(v11)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * (keel::sqrt(v11) / mu);
+    const f64 lo = -keel::expm1(-z * keel::exp(-hw));
+    const f64 up = -keel::expm1(-z * keel::exp(hw));
+    return apply_upper_ci({p, lo, up}, upper);
+}
+
+DistCiBounds exp_inv_ci(f64 p, f64 mu, f64 v11, f64 alpha) noexcept {
+    if (!(mu > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(p) || p < 0.0 || p > 1.0) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (p == 0.0) return {0.0, 0.0, 0.0};
+    if (p == 1.0) return {keel::kInf, keel::kInf, keel::kInf};
+    const f64 x = -mu * keel::log1p(-p);
+    if (v11 < 0.0 || !is_finite(v11)) return nan_bounds(x);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * (keel::sqrt(v11) / mu);
+    return {x, x * keel::exp(-hw), x * keel::exp(hw)};
+}
+
+DistCiBounds wbl_cdf_ci(f64 x, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept {
+    if (!(a > 0.0) || !(b > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x)) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (x <= 0.0) return apply_upper_ci({0.0, 0.0, 0.0}, upper);
+    if (is_inf(x)) return apply_upper_ci({1.0, 1.0, 1.0}, upper);
+    const f64 lxa = keel::log(x / a);
+    const f64 lz = b * lxa;
+    const f64 p = -keel::expm1(-keel::exp(lz));
+    if (is_nan(v11) || is_nan(v12) || is_nan(v22)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 g0 = -b / a;
+    const f64 g1 = lxa;
+    const f64 var_lz = v11 * g0 * g0 + 2.0 * v12 * g0 * g1 + v22 * g1 * g1;
+    if (var_lz < 0.0 || !is_finite(var_lz)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(var_lz);
+    const f64 lo = -keel::expm1(-keel::exp(lz - hw));
+    const f64 up = -keel::expm1(-keel::exp(lz + hw));
+    return apply_upper_ci({p, lo, up}, upper);
+}
+
+DistCiBounds wbl_inv_ci(f64 p, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept {
+    if (!(a > 0.0) || !(b > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(p) || p < 0.0 || p > 1.0) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (p == 0.0) return {0.0, 0.0, 0.0};
+    if (p == 1.0) return {keel::kInf, keel::kInf, keel::kInf};
+    const f64 q = keel::log(-keel::log1p(-p));
+    const f64 lx = keel::log(a) + q / b;
+    const f64 x = keel::exp(lx);
+    if (is_nan(v11) || is_nan(v12) || is_nan(v22)) return nan_bounds(x);
+    const f64 g0 = 1.0 / a;
+    const f64 g1 = -q / (b * b);
+    const f64 vlx = v11 * g0 * g0 + 2.0 * v12 * g0 * g1 + v22 * g1 * g1;
+    if (vlx < 0.0 || !is_finite(vlx)) return nan_bounds(x);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(vlx);
+    return {x, keel::exp(lx - hw), keel::exp(lx + hw)};
+}
+
+DistCiBounds ev_cdf_ci(f64 x, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept {
+    if (!(sigma > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x) || is_nan(mu)) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (x == -keel::kInf) return apply_upper_ci({0.0, 0.0, 0.0}, upper);
+    if (x == keel::kInf) return apply_upper_ci({1.0, 1.0, 1.0}, upper);
+    const f64 z = (x - mu) / sigma;
+    const f64 p = -keel::expm1(-keel::exp(z));
+    if (is_nan(v11) || is_nan(v12) || is_nan(v22)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 vz = (v11 + (2.0 * v12 + v22 * z) * z) / (sigma * sigma);
+    if (vz < 0.0 || !is_finite(vz)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(vz);
+    return apply_upper_ci({p, -keel::expm1(-keel::exp(z - hw)), -keel::expm1(-keel::exp(z + hw))}, upper);
+}
+
+DistCiBounds ev_inv_ci(f64 p, f64 mu, f64 sigma, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept {
+    if (!(sigma > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(p) || is_nan(mu) || p < 0.0 || p > 1.0) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (p == 0.0) return {-keel::kInf, -keel::kInf, -keel::kInf};
+    if (p == 1.0) return {keel::kInf, keel::kInf, keel::kInf};
+    const f64 q = keel::log(-keel::log1p(-p));
+    const f64 x = mu + sigma * q;
+    if (is_nan(v11) || is_nan(v12) || is_nan(v22)) return nan_bounds(x);
+    const f64 vx = v11 + (2.0 * v12 + v22 * q) * q;
+    if (vx < 0.0 || !is_finite(vx)) return nan_bounds(x);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(vx);
+    return {x, x - hw, x + hw};
+}
+
+DistCiBounds gam_cdf_ci(f64 x, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha, bool upper) noexcept {
+    if (!(a > 0.0) || !(b > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(x)) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (x <= 0.0) return apply_upper_ci({0.0, 0.0, 0.0}, upper);
+    if (is_inf(x)) return apply_upper_ci({1.0, 1.0, 1.0}, upper);
+    const f64 z = x / b;
+    const f64 p = gam_cdf(z, a, 1.0);
+    if (p <= 0.0 || p >= 1.0 || is_nan(v11) || is_nan(v12) || is_nan(v22)) {
+        return apply_upper_ci(nan_bounds(p), upper);
+    }
+    const f64 dp_da = gam_cdf_da(z, a);
+    const f64 dp_db = -z * gam_pdf(z, a, 1.0) / b;
+    const f64 vp = v11 * dp_da * dp_da + 2.0 * v12 * dp_da * dp_db + v22 * dp_db * dp_db;
+    if (vp < 0.0 || !is_finite(vp)) return apply_upper_ci(nan_bounds(p), upper);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 logit_p = keel::log(p / (1.0 - p));
+    const f64 hw = zcrit * keel::sqrt(vp) / (p * (1.0 - p));
+    const f64 lo = 1.0 / (1.0 + keel::exp(-(logit_p - hw)));
+    const f64 up = 1.0 / (1.0 + keel::exp(-(logit_p + hw)));
+    return apply_upper_ci({p, lo, up}, upper);
+}
+
+DistCiBounds gam_inv_ci(f64 p, f64 a, f64 b, f64 v11, f64 v12, f64 v22, f64 alpha) noexcept {
+    if (!(a > 0.0) || !(b > 0.0) || !(alpha > 0.0 && alpha < 1.0) || is_nan(p) || p < 0.0 || p > 1.0) {
+        return nan_bounds(keel::kNaN);
+    }
+    if (p == 0.0) return {0.0, 0.0, 0.0};
+    if (p == 1.0) return {keel::kInf, keel::kInf, keel::kInf};
+    const f64 q = gam_inv(p, a, 1.0);
+    const f64 x = b * q;
+    const f64 fq = gam_pdf(q, a, 1.0);
+    if (!(fq > 0.0) || is_nan(v11) || is_nan(v12) || is_nan(v22)) return nan_bounds(x);
+    const f64 dp_da = gam_cdf_da(q, a);
+    const f64 dlogx_da = -dp_da / (q * fq);
+    const f64 dlogx_db = 1.0 / b;
+    const f64 vlx = v11 * dlogx_da * dlogx_da + 2.0 * v12 * dlogx_da * dlogx_db +
+                    v22 * dlogx_db * dlogx_db;
+    if (vlx < 0.0 || !is_finite(vlx)) return nan_bounds(x);
+    const f64 zcrit = -norm_inv(0.5 * alpha, 0.0, 1.0);
+    const f64 hw = zcrit * keel::sqrt(vlx);
+    return {x, x * keel::exp(-hw), x * keel::exp(hw)};
 }
 
 } // namespace stem::stats

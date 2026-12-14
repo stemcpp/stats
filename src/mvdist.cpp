@@ -382,7 +382,7 @@ Result<CholCovResult> cholcov(MatRef<f64> sigma, Allocator* alloc) {
 
     usize neg_cnt = 0;
     for (usize i = 0; i < n; ++i) {
-        if (eval[i] <= -tol) {
+        if (eval[i] < -tol) {
             ++neg_cnt;
         }
     }

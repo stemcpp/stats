@@ -242,14 +242,23 @@ f64 geomean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
 f64 harmmean_1d(ArrayRef<f64> x, bool omit_nan) noexcept {
     f64 sum = 0.0;
     usize k = 0;
+    bool has_zero = false;
     for (usize i = 0; i < x.size(); ++i) {
-        if (omit_nan && is_nan(x[i])) continue;
-        if (is_nan(x[i]) || x[i] <= 0.0) return keel::kNaN;
+        if (is_nan(x[i])) {
+            if (omit_nan) continue;
+            return keel::kNaN;
+        }
+        if (x[i] < 0.0) return keel::kNaN;
+        if (x[i] == 0.0) {
+            has_zero = true;
+            ++k;
+            continue;
+        }
         sum += 1.0 / x[i];
         ++k;
     }
     if (k == 0) return keel::kNaN;
-    return as<f64>(k) / sum;
+    return has_zero ? 0.0 : (as<f64>(k) / sum);
 }
 
 f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept {
@@ -265,22 +274,39 @@ f64 central_moment_1d(ArrayRef<f64> x, i32 order) noexcept {
     return sum / as<f64>(n);
 }
 
-f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor, Allocator* alloc) {
-    const usize n = x.size();
-    if (n == 0 || !(pct >= 0.0 && pct < 100.0)) return keel::kNaN;
-    const f64 kf = as<f64>(n) * pct / 200.0;
-    const usize k =
-        use_floor ? as<usize>(keel::floor(kf)) : as<usize>(max(0.0, keel::ceil(kf - 0.5)));
-    if (2 * k >= n) return keel::kNaN;
+f64 trimmean_1d_mode(ArrayRef<f64> x, f64 pct, TrimMeanMode mode, Allocator* alloc) {
+    if (x.empty() || !(pct >= 0.0 && pct < 100.0)) return keel::kNaN;
     ArenaTemp scratch = get_scratch(alloc);
-    Array<f64> buf(x, scratch.allocator());
-    for (usize i = 0; i < n; ++i) {
-        if (is_nan(buf[i])) return keel::kNaN;
+    Array<f64> buf(scratch.allocator());
+    buf.reserve(x.size());
+    for (usize i = 0; i < x.size(); ++i) {
+        if (!is_nan(x[i])) buf.push_back(x[i]);
     }
-    sort_f64(buf.data(), n);
+    const usize m = buf.size();
+    if (m == 0) return keel::kNaN;
+    sort_f64(buf.data(), m);
+    const f64 kf = as<f64>(m) * pct / 200.0;
+    if (mode == TrimMeanMode::Weighted) {
+        const usize k = as<usize>(keel::floor(kf));
+        const f64 frac = kf - as<f64>(k);
+        const f64 denom = as<f64>(m) - 2.0 * kf;
+        if (!(denom > 0.0) || 2 * k >= m) return keel::kNaN;
+        if (2 * k + 1 == m) return buf[k];
+        const f64 end_w = 1.0 - frac;
+        f64 sum = end_w * (buf[k] + buf[m - 1 - k]);
+        for (usize i = k + 1; i < m - 1 - k; ++i) sum += buf[i];
+        return sum / denom;
+    }
+    const usize k = (mode == TrimMeanMode::Floor) ? as<usize>(keel::floor(kf))
+                                                  : as<usize>(max(0.0, keel::ceil(kf - 0.5)));
+    if (2 * k >= m) return keel::kNaN;
     f64 sum = 0.0;
-    for (usize i = k; i < n - k; ++i) sum += buf[i];
-    return sum / as<f64>(n - 2 * k);
+    for (usize i = k; i < m - k; ++i) sum += buf[i];
+    return sum / as<f64>(m - 2 * k);
+}
+
+f64 trimmean_1d(ArrayRef<f64> x, f64 pct, bool use_floor, Allocator* alloc) {
+    return trimmean_1d_mode(x, pct, use_floor ? TrimMeanMode::Floor : TrimMeanMode::Round, alloc);
 }
 
 f64 mad_1d(ArrayRef<f64> x, bool median_based, Allocator* alloc) {
@@ -356,6 +382,47 @@ DataStatsSummary datastats_1d(ArrayRef<f64> x, Allocator* alloc) {
     out.range_val = mx - mn;
     out.std_val = sd;
     return out;
+}
+
+Error nan_cov_matrix_pairwise(MatRef<f64> mat, i32 norm_flag, MutMatRef<f64> out) noexcept {
+    if (norm_flag != 0 && norm_flag != 1) return Error{ErrorCode::InvalidArgument};
+    const usize n = mat.rows();
+    const usize p = mat.cols();
+    if (out.rows() != p || out.cols() != p) return Error{ErrorCode::InvalidArgument};
+    for (usize i = 0; i < p; ++i) {
+        for (usize j = i; j < p; ++j) {
+            f64 si = 0.0;
+            f64 sj = 0.0;
+            usize m = 0;
+            for (usize r = 0; r < n; ++r) {
+                const f64 a = mat(r, i);
+                const f64 b = mat(r, j);
+                if (!is_nan(a) && !is_nan(b)) {
+                    si += a;
+                    sj += b;
+                    ++m;
+                }
+            }
+            f64 val = keel::kNaN;
+            if (m > 0) {
+                const f64 mi = si / as<f64>(m);
+                const f64 mj = sj / as<f64>(m);
+                f64 sxy = 0.0;
+                for (usize r = 0; r < n; ++r) {
+                    const f64 a = mat(r, i);
+                    const f64 b = mat(r, j);
+                    if (!is_nan(a) && !is_nan(b)) {
+                        sxy += (a - mi) * (b - mj);
+                    }
+                }
+                const f64 denom = (norm_flag == 0) ? max(1.0, as<f64>(m) - 1.0) : as<f64>(m);
+                val = sxy / denom;
+            }
+            out(i, j) = val;
+            out(j, i) = val;
+        }
+    }
+    return Error::ok();
 }
 
 } // namespace stem::stats

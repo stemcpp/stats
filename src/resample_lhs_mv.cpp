@@ -717,14 +717,11 @@ Error mnrnd_sample(MatRef<f64> p_mat, usize n_trials, usize cases, RngStreams rn
                 last_pos = j;
             }
         }
-        if (any_nan) {
+        if (any_nan || !is_finite(sum_p) || keel::abs(sum_p - 1.0) > as<f64>(k) * 1e-12) {
             for (usize j = 0u; j < k; ++j) {
                 out_r(r, j) = keel::kNaN;
             }
             continue;
-        }
-        if (!(sum_p > 0.0)) {
-            return Error{ErrorCode::InvalidArgument};
         }
         if (n_trials == 0u) {
             for (usize j = 0u; j < k; ++j) {
@@ -1110,6 +1107,81 @@ Error mvtcdf_batch(MatRef<f64> lower, MatRef<f64> upper, MatRef<f64> corr, f64 d
             }
             if (!out_err.empty()) {
                 out_err[r] = 0.0;
+            }
+        }
+        return Error::ok();
+    }
+
+    if (d == 2u) {
+        if (!(corr(0u, 0u) > 0.0) || !is_finite(corr(0u, 0u)) || !(corr(1u, 1u) > 0.0) ||
+            !is_finite(corr(1u, 1u)) || !is_finite(corr(0u, 1u)) || !is_finite(corr(1u, 0u)) ||
+            keel::abs(corr(0u, 1u) - corr(1u, 0u)) > 1e-12 * max(1.0, keel::abs(corr(0u, 1u)))) {
+            return Error{ErrorCode::Singular};
+        }
+        const f64 rho = corr(0u, 1u) / keel::sqrt(corr(0u, 0u) * corr(1u, 1u));
+        if (keel::abs(rho) > 1.0 + 1e-12) {
+            return Error{ErrorCode::Singular};
+        }
+        auto bivt_cdf = [df, rho](f64 h, f64 k) noexcept -> f64 {
+            if (is_nan(h) || is_nan(k)) return keel::kNaN;
+            if (h == -keel::kInf || k == -keel::kInf) return 0.0;
+            if (h == keel::kInf && k == keel::kInf) return 1.0;
+            if (h == keel::kInf) return student_t_cdf_ext(k, df);
+            if (k == keel::kInf) return student_t_cdf_ext(h, df);
+            const f64 r_c = clamp(rho, -1.0, 1.0);
+            if (r_c >= 1.0 - 1e-14) return student_t_cdf_ext(min(h, k), df);
+            if (r_c <= -1.0 + 1e-14) return max(0.0, student_t_cdf_ext(h, df) + student_t_cdf_ext(k, df) - 1.0);
+            const f64 a = (r_c >= 0.0) ? keel::asin(r_c) : (-0.5 * keel::kPi);
+            const f64 b = (r_c >= 0.0) ? (0.5 * keel::kPi) : keel::asin(r_c);
+            constexpr i32 kSteps = 128;
+            const f64 dt = (b - a) / as<f64>(kSteps);
+            auto eval_integrand = [&](f64 th) noexcept -> f64 {
+                const f64 s = keel::sin(th);
+                const f64 c = keel::cos(th);
+                if (keel::abs(c) < 1e-12) {
+                    if ((r_c >= 0.0 && h == k) || (r_c < 0.0 && h == -k)) {
+                        return is_inf(df) ? keel::exp(-0.5 * h * h)
+                                          : keel::exp(-0.5 * df * keel::log1p((h * h) / df));
+                    }
+                    return 0.0;
+                }
+                const f64 q = (h * h + k * k - 2.0 * h * k * s) / (df * c * c);
+                if (is_inf(df)) {
+                    const f64 qn = (h * h + k * k - 2.0 * h * k * s) / (c * c);
+                    return keel::exp(-0.5 * qn);
+                }
+                return keel::exp(-0.5 * df * keel::log1p(q));
+            };
+            f64 integral = eval_integrand(a) + eval_integrand(b);
+            for (i32 i = 1; i < kSteps; ++i) {
+                const f64 th = a + as<f64>(i) * dt;
+                integral += ((i & 1) ? 4.0 : 2.0) * eval_integrand(th);
+            }
+            integral *= dt / 3.0;
+            if (r_c >= 0.0) {
+                return clamp(student_t_cdf_ext(min(h, k), df) - integral / (2.0 * keel::kPi), 0.0, 1.0);
+            }
+            return clamp(max(0.0, student_t_cdf_ext(h, df) + student_t_cdf_ext(k, df) - 1.0) +
+                             integral / (2.0 * keel::kPi),
+                         0.0, 1.0);
+        };
+        for (usize r = 0u; r < n; ++r) {
+            const f64 u0 = upper(r, 0u);
+            const f64 u1 = upper(r, 1u);
+            if (!has_box) {
+                out_y[r] = bivt_cdf(u0, u1);
+            } else {
+                const f64 l0 = lower(r, 0u);
+                const f64 l1 = lower(r, 1u);
+                if (is_nan(l0) || is_nan(l1) || is_nan(u0) || is_nan(u1)) {
+                    out_y[r] = keel::kNaN;
+                } else {
+                    const f64 val = bivt_cdf(u0, u1) - bivt_cdf(l0, u1) - bivt_cdf(u0, l1) + bivt_cdf(l0, l1);
+                    out_y[r] = clamp(val, 0.0, 1.0);
+                }
+            }
+            if (!out_err.empty()) {
+                out_err[r] = 1e-8;
             }
         }
         return Error::ok();

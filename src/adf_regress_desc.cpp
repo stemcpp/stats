@@ -414,10 +414,414 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
     return true;
 }
 
-[[nodiscard]] f64 slice_mean(const f64* x, usize n) noexcept {
-    f64 s = 0.0;
+template <typename T>
+[[nodiscard]] inline T t_quiet_nan() noexcept {
+    return Limits<T>::quiet_nan();
+}
+
+template <typename C>
+[[nodiscard]] inline bool is_complex_nan_val(C c) noexcept {
+    return is_nan(c.real()) || is_nan(c.imag());
+}
+
+template <typename T>
+[[nodiscard]] T slice_mean_t(const T* x, usize n) noexcept {
+    T s = as<T>(0);
     for (usize i = 0u; i < n; ++i) s += x[i];
-    return (n > 0u) ? (s / as<f64>(n)) : 0.0;
+    return (n > 0u) ? (s / as<T>(n)) : as<T>(0);
+}
+
+template <typename T>
+[[nodiscard]] T slice_std_sample_t(const T* x, usize n) noexcept {
+    if (n < 2u) return as<T>(0);
+    const T m = slice_mean_t<T>(x, n);
+    T s = as<T>(0);
+    for (usize i = 0u; i < n; ++i) {
+        const T d = x[i] - m;
+        s += d * d;
+    }
+    return keel::sqrt(s / as<T>(n - 1u));
+}
+
+template <typename T>
+[[nodiscard]] T slice_median_t(ArrayRef<T> src, Allocator* sa) {
+    const usize n = src.size();
+    if (n == 0u) return as<T>(0);
+    Array<T> v(src, sa);
+    keel::sort(v.begin(), v.end());
+    return (n & 1u) ? v[n / 2u] : (as<T>(0.5) * (v[n / 2u - 1u] + v[n / 2u]));
+}
+
+template <typename T>
+[[nodiscard]] T slice_iqr_t(ArrayRef<T> src, Allocator* sa) {
+    const usize n = src.size();
+    if (n < 2u) return as<T>(0);
+    Array<T> v(src, sa);
+    keel::sort(v.begin(), v.end());
+    auto q = [&](f64 pfrac) noexcept -> T {
+        const f64 pos = pfrac * as<f64>(n) - 0.5;
+        if (pos <= 0.0) return v[0];
+        if (pos >= as<f64>(n - 1u)) return v[n - 1u];
+        const f64 fl = keel::floor(pos);
+        const usize lo = as<usize>(fl);
+        const T frac = as<T>(pos - fl);
+        return v[lo] * (as<T>(1) - frac) + v[lo + 1u] * frac;
+    };
+    return q(0.75) - q(0.25);
+}
+
+template <typename T>
+[[nodiscard]] T slice_mad_t(ArrayRef<T> src, Allocator* sa) {
+    const usize n = src.size();
+    if (n == 0u) return as<T>(0);
+    const T med = slice_median_t<T>(src, sa);
+    Array<T> dev(n, as<T>(0), sa);
+    for (usize i = 0u; i < n; ++i) dev[i] = keel::abs(src[i] - med);
+    return slice_median_t<T>(dev.as_ref(), sa);
+}
+
+[[nodiscard]] inline f64 slice_mean(const f64* x, usize n) noexcept {
+    return slice_mean_t<f64>(x, n);
+}
+
+template <typename C>
+[[nodiscard]] auto complex_variance_mean_impl(ArrayRef<C> slice, i32 norm_flag, bool omit_nan,
+                                            C* out_mean) noexcept -> decltype(C{}.real()) {
+    using R = decltype(C{}.real());
+    if (norm_flag != 0 && norm_flag != 1) {
+        if (out_mean != nullptr) *out_mean = C(t_quiet_nan<R>(), as<R>(0));
+        return t_quiet_nan<R>();
+    }
+    C mean_v(as<R>(0), as<R>(0));
+    usize k = 0u;
+    for (usize i = 0u; i < slice.size(); ++i) {
+        if (omit_nan && is_complex_nan_val(slice[i])) continue;
+        mean_v += slice[i];
+        ++k;
+    }
+    if (k == 0u) {
+        if (out_mean != nullptr) *out_mean = C(t_quiet_nan<R>(), as<R>(0));
+        return t_quiet_nan<R>();
+    }
+    mean_v /= as<R>(k);
+    if (out_mean != nullptr) *out_mean = mean_v;
+    if (k == 1u) return (norm_flag == 0) ? t_quiet_nan<R>() : as<R>(0);
+    R acc = as<R>(0);
+    for (usize i = 0u; i < slice.size(); ++i) {
+        if (omit_nan && is_complex_nan_val(slice[i])) continue;
+        const C d = slice[i] - mean_v;
+        acc += d.real() * d.real() + d.imag() * d.imag();
+    }
+    const R divisor = as<R>(k - (norm_flag == 0 ? 1u : 0u));
+    return acc / divisor;
+}
+
+template <typename T>
+Error normalize_1d_impl(ArrayRef<T> src, i32 method, f64 param1, f64 param2, MutArrayRef<T> dst,
+                        T& out_c, T& out_s, Allocator* alloc) {
+    const usize n = src.size();
+    if (method < 0 || method > 5 || dst.size() < n) return Error{ErrorCode::InvalidArgument};
+    if (n == 0u) {
+        out_c = as<T>(0);
+        out_s = as<T>(1);
+        return Error::ok();
+    }
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    Array<T> clean(sa);
+    clean.reserve(n);
+    bool has_nan = false;
+    for (usize i = 0u; i < n; ++i) {
+        if (is_nan(src[i])) {
+            has_nan = true;
+        } else {
+            clean.push_back(src[i]);
+        }
+    }
+    const usize m = clean.size();
+    if (m == 0u) {
+        out_c = t_quiet_nan<T>();
+        out_s = t_quiet_nan<T>();
+        for (usize i = 0u; i < n; ++i) dst[i] = src[i];
+        return Error::ok();
+    }
+    const ArrayRef<T> clean_ref = clean.as_ref();
+
+    switch (method) {
+    case 0: { // zscore: robust (median/MAD) or mean/sample-std
+        const bool robust = (param1 == 1.0 || param2 == 1.0);
+        const T c = robust ? slice_median_t<T>(clean_ref, sa) : slice_mean_t<T>(clean.data(), m);
+        const T s = robust ? slice_mad_t<T>(clean_ref, sa) : slice_std_sample_t<T>(clean.data(), m);
+        out_c = c;
+        out_s = s;
+        for (usize i = 0u; i < n; ++i) {
+            if (has_nan && is_nan(src[i])) {
+                dst[i] = src[i];
+            } else {
+                dst[i] = (s != as<T>(0)) ? ((src[i] - c) / s) : as<T>(0);
+            }
+        }
+        return Error::ok();
+    }
+    case 1: { // norm: p = param1 (default 2.0)
+        const f64 pf = (!is_nan(param1) && param1 > 0.0) ? param1 : 2.0;
+        const T p = as<T>(pf);
+        T l_norm = as<T>(0);
+        if (is_inf(pf)) {
+            for (usize i = 0u; i < m; ++i) l_norm = max(l_norm, keel::abs(clean[i]));
+        } else if (pf == 1.0) {
+            for (usize i = 0u; i < m; ++i) l_norm += keel::abs(clean[i]);
+        } else if (pf == 2.0) {
+            T s = as<T>(0);
+            for (usize i = 0u; i < m; ++i) s += clean[i] * clean[i];
+            l_norm = keel::sqrt(s);
+        } else {
+            T s = as<T>(0);
+            for (usize i = 0u; i < m; ++i) s += keel::pow(keel::abs(clean[i]), p);
+            l_norm = keel::pow(s, as<T>(1.0 / pf));
+        }
+        out_c = as<T>(0);
+        out_s = l_norm;
+        for (usize i = 0u; i < n; ++i) {
+            if (has_nan && is_nan(src[i])) {
+                dst[i] = src[i];
+            } else {
+                dst[i] = (l_norm != as<T>(0)) ? (src[i] / l_norm) : as<T>(0);
+            }
+        }
+        return Error::ok();
+    }
+    case 2: { // center
+        const T c = is_nan(param1)
+                        ? ((param2 == 1.0) ? slice_median_t<T>(clean_ref, sa)
+                                           : slice_mean_t<T>(clean.data(), m))
+                        : as<T>(param1);
+        out_c = c;
+        out_s = as<T>(1);
+        for (usize i = 0u; i < n; ++i) {
+            dst[i] = (has_nan && is_nan(src[i])) ? src[i] : (src[i] - c);
+        }
+        return Error::ok();
+    }
+    case 3: { // scale
+        T sc = as<T>(0);
+        if (is_nan(param1)) {
+            if (param2 == 1.0) sc = clean[0];
+            else if (param2 == 2.0) sc = slice_iqr_t<T>(clean_ref, sa);
+            else if (param2 == 3.0) sc = slice_mad_t<T>(clean_ref, sa);
+            else sc = slice_std_sample_t<T>(clean.data(), m);
+        } else {
+            sc = as<T>(param1);
+        }
+        out_c = as<T>(0);
+        out_s = sc;
+        for (usize i = 0u; i < n; ++i) {
+            if (has_nan && is_nan(src[i])) {
+                dst[i] = src[i];
+            } else {
+                dst[i] = (sc != as<T>(0)) ? (src[i] / sc) : as<T>(0);
+            }
+        }
+        return Error::ok();
+    }
+    case 4: { // range: [rlo, rhi] = [param1, param2]
+        const T rlo = as<T>(is_nan(param1) ? 0.0 : param1);
+        const T rhi = as<T>(is_nan(param2) ? 1.0 : param2);
+        T lo = clean[0];
+        T hi = clean[0];
+        for (usize i = 1u; i < m; ++i) {
+            if (clean[i] < lo) lo = clean[i];
+            if (clean[i] > hi) hi = clean[i];
+        }
+        const T r = hi - lo;
+        out_c = lo;
+        out_s = r;
+        const T span = rhi - rlo;
+        for (usize i = 0u; i < n; ++i) {
+            if (has_nan && is_nan(src[i])) {
+                dst[i] = src[i];
+            } else if (r != as<T>(0)) {
+                dst[i] = rlo + ((src[i] - lo) / r) * span;
+            } else {
+                dst[i] = rlo;
+            }
+        }
+        return Error::ok();
+    }
+    case 5: { // medianiqr
+        const T med = slice_median_t<T>(clean_ref, sa);
+        const T iqr_v = slice_iqr_t<T>(clean_ref, sa);
+        out_c = med;
+        out_s = iqr_v;
+        for (usize i = 0u; i < n; ++i) {
+            if (has_nan && is_nan(src[i])) {
+                dst[i] = src[i];
+            } else {
+                dst[i] = (iqr_v != as<T>(0)) ? ((src[i] - med) / iqr_v) : as<T>(0);
+            }
+        }
+        return Error::ok();
+    }
+    default:
+        return Error{ErrorCode::InvalidArgument};
+    }
+}
+
+template <typename T>
+Error cov_matrix_real_impl(MatRef<T> x, i32 norm_flag, bool omit_rows, MutMatRef<T> out_cov,
+                           Allocator* alloc) {
+    if (norm_flag != 0 && norm_flag != 1) return Error{ErrorCode::InvalidArgument};
+    const usize n = x.rows();
+    const usize p = x.cols();
+    if (out_cov.rows() != p || out_cov.cols() != p) return Error{ErrorCode::InvalidArgument};
+    if (p == 0u) return Error::ok();
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    Array<usize> keep(sa);
+    if (omit_rows) {
+        keep.reserve(n);
+        for (usize r = 0u; r < n; ++r) {
+            bool ok = true;
+            for (usize c = 0u; c < p; ++c) {
+                if (is_nan(x(r, c))) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) keep.push_back(r);
+        }
+    }
+    const usize m = omit_rows ? keep.size() : n;
+    if (m == 0u) {
+        for (usize j = 0u; j < p; ++j) {
+            for (usize i = 0u; i < p; ++i) out_cov(i, j) = t_quiet_nan<T>();
+        }
+        return Error::ok();
+    }
+    if (mul_overflows(m, p)) return Error{ErrorCode::Overflow};
+
+    Array<T> tight(m * p, as<T>(0), sa);
+    for (usize c = 0u; c < p; ++c) {
+        T s = as<T>(0);
+        for (usize r = 0u; r < m; ++r) {
+            const T v = omit_rows ? x(keep[r], c) : x(r, c);
+            tight[c * m + r] = v;
+            s += v;
+        }
+        const T mean_c = s / as<T>(m);
+        for (usize r = 0u; r < m; ++r) tight[c * m + r] -= mean_c;
+    }
+
+    const T divisor = (norm_flag == 0) ? max(as<T>(1), as<T>(m) - as<T>(1)) : as<T>(m);
+    for (usize i = 0u; i < p; ++i) {
+        for (usize j = i; j < p; ++j) {
+            T s = as<T>(0);
+            for (usize r = 0u; r < m; ++r) s += tight[i * m + r] * tight[j * m + r];
+            const T cov_ij = s / divisor;
+            out_cov(i, j) = cov_ij;
+            out_cov(j, i) = cov_ij;
+        }
+    }
+    return Error::ok();
+}
+
+template <typename C>
+Error complex_cov_matrix_impl(MatRef<C> x, i32 norm_flag, bool omit_rows, MutMatRef<C> out_cov,
+                              Allocator* alloc) {
+    using R = decltype(C{}.real());
+    if (norm_flag != 0 && norm_flag != 1) return Error{ErrorCode::InvalidArgument};
+    const usize n = x.rows();
+    const usize p = x.cols();
+    if (out_cov.rows() != p || out_cov.cols() != p) return Error{ErrorCode::InvalidArgument};
+    if (p == 0u) return Error::ok();
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+
+    Array<usize> keep(sa);
+    if (omit_rows) {
+        keep.reserve(n);
+        for (usize r = 0u; r < n; ++r) {
+            bool ok = true;
+            for (usize c = 0u; c < p; ++c) {
+                if (is_complex_nan_val(x(r, c))) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) keep.push_back(r);
+        }
+    }
+    const usize m = omit_rows ? keep.size() : n;
+    if (m == 0u) {
+        for (usize j = 0u; j < p; ++j) {
+            for (usize i = 0u; i < p; ++i) out_cov(i, j) = C(t_quiet_nan<R>(), as<R>(0));
+        }
+        return Error::ok();
+    }
+    if (mul_overflows(m, p)) return Error{ErrorCode::Overflow};
+
+    Array<C> tight(m * p, C(as<R>(0), as<R>(0)), sa);
+    for (usize c = 0u; c < p; ++c) {
+        C s(as<R>(0), as<R>(0));
+        for (usize r = 0u; r < m; ++r) {
+            const C v = omit_rows ? x(keep[r], c) : x(r, c);
+            tight[c * m + r] = v;
+            s += v;
+        }
+        const C mean_c = s / as<R>(m);
+        for (usize r = 0u; r < m; ++r) tight[c * m + r] -= mean_c;
+    }
+
+    const R divisor = (norm_flag == 0) ? max(as<R>(1), as<R>(m) - as<R>(1)) : as<R>(m);
+    for (usize i = 0u; i < p; ++i) {
+        for (usize j = i; j < p; ++j) {
+            C s(as<R>(0), as<R>(0));
+            for (usize r = 0u; r < m; ++r) {
+                s += keel::conj(tight[i * m + r]) * tight[j * m + r];
+            }
+            if (i == j) s = C(s.real(), as<R>(0));
+            const C cov_ij = s / divisor;
+            out_cov(i, j) = cov_ij;
+            if (i != j) out_cov(j, i) = keel::conj(cov_ij);
+        }
+    }
+    return Error::ok();
+}
+
+template <typename T>
+Error corrcoef_matrix_impl(MatRef<T> x, bool omit_rows, MutMatRef<T> out_r, Allocator* alloc) {
+    const usize p = x.cols();
+    if (out_r.rows() != p || out_r.cols() != p) return Error{ErrorCode::InvalidArgument};
+    if (p == 0u) return Error::ok();
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<T> cov_buf(p * p, as<T>(0), scratch.allocator());
+    MutMatRef<T> c_mat(cov_buf.as_mut_ref(), p, p);
+    const Error err = cov_matrix_real_impl<T>(x, 0, omit_rows, c_mat, alloc);
+    if (err.is_err()) return err;
+
+    Array<T> sd(p, as<T>(0), scratch.allocator());
+    for (usize i = 0u; i < p; ++i) {
+        const T cii = c_mat(i, i);
+        sd[i] = (cii > as<T>(0)) ? keel::sqrt(cii) : as<T>(0);
+    }
+    for (usize i = 0u; i < p; ++i) {
+        out_r(i, i) = (is_nan(c_mat(i, i)) || sd[i] == as<T>(0)) ? t_quiet_nan<T>()
+                                                                  : as<T>(1);
+        for (usize j = i + 1u; j < p; ++j) {
+            const T r = (sd[i] == as<T>(0) || sd[j] == as<T>(0) || is_nan(c_mat(i, j)))
+                            ? t_quiet_nan<T>()
+                            : ((c_mat(i, j) / sd[i]) / sd[j]);
+            out_r(i, j) = r;
+            out_r(j, i) = r;
+        }
+    }
+    return Error::ok();
 }
 
 [[nodiscard]] f64 slice_std_sample(const f64* x, usize n) noexcept {
@@ -1289,25 +1693,17 @@ Error mle_nelder_mead(ArrayRef<f64> p0, ArrayRef<f64> lb, ArrayRef<f64> ub,
 // ============================================================================
 
 f64 complex_variance_1d(ArrayRef<c64> slice, i32 norm_flag, bool omit_nan) noexcept {
-    if (norm_flag != 0 && norm_flag != 1) return keel::kNaN;
-    c64 mean_v(0.0, 0.0);
-    usize k = 0u;
-    for (usize i = 0u; i < slice.size(); ++i) {
-        if (omit_nan && is_complex_nan(slice[i])) continue;
-        mean_v += slice[i];
-        ++k;
-    }
-    if (k == 0u) return keel::kNaN;
-    if (k == 1u) return (norm_flag == 0) ? keel::kNaN : 0.0;
-    mean_v /= as<f64>(k);
-    f64 acc = 0.0;
-    for (usize i = 0u; i < slice.size(); ++i) {
-        if (omit_nan && is_complex_nan(slice[i])) continue;
-        const c64 d = slice[i] - mean_v;
-        acc += d.real() * d.real() + d.imag() * d.imag();
-    }
-    const f64 divisor = as<f64>(k - (norm_flag == 0 ? 1u : 0u));
-    return acc / divisor;
+    return complex_variance_mean_impl<c64>(slice, norm_flag, omit_nan, nullptr);
+}
+
+f64 complex_variance_mean_1d(ArrayRef<c64> slice, i32 norm_flag, bool omit_nan,
+                             c64* out_mean) noexcept {
+    return complex_variance_mean_impl<c64>(slice, norm_flag, omit_nan, out_mean);
+}
+
+f32 complex_variance_mean_1d_c32(ArrayRef<c32> slice, i32 norm_flag, bool omit_nan,
+                                 c32* out_mean) noexcept {
+    return complex_variance_mean_impl<c32>(slice, norm_flag, omit_nan, out_mean);
 }
 
 c64 complex_median_1d(ArrayRef<c64> slice, Allocator* alloc) noexcept {
@@ -1919,119 +2315,12 @@ f64 moments_kurtosis_1d(ArrayRef<f64> slice, i32 norm_flag, Allocator* alloc) {
 
 Error normalize_1d(ArrayRef<f64> src, i32 method, f64 param1, f64 param2, MutArrayRef<f64> dst,
                    f64& out_c, f64& out_s, Allocator* alloc) {
-    const usize n = src.size();
-    if (method < 0 || method > 5 || dst.size() < n) return Error{ErrorCode::InvalidArgument};
-    if (n == 0u) {
-        out_c = 0.0;
-        out_s = 1.0;
-        return Error::ok();
-    }
+    return normalize_1d_impl<f64>(src, method, param1, param2, dst, out_c, out_s, alloc);
+}
 
-    ArenaTemp scratch = get_scratch(alloc);
-    Allocator* const sa = scratch.allocator();
-
-    switch (method) {
-    case 0: { // zscore: param1==1.0 or param2==1.0 -> robust (median/MAD); else mean/sample-std
-        const bool robust = (param1 == 1.0 || param2 == 1.0);
-        if (robust) {
-            const f64 med = slice_median(src, sa);
-            const f64 mad = slice_mad(src, sa);
-            const f64 inv = (mad != 0.0) ? (1.0 / mad) : 0.0;
-            out_c = med;
-            out_s = mad;
-            for (usize i = 0u; i < n; ++i) dst[i] = (src[i] - med) * inv;
-        } else {
-            const f64 mu = slice_mean(src.data(), n);
-            const f64 sd = slice_std_sample(src.data(), n);
-            const f64 inv = (sd != 0.0) ? (1.0 / sd) : 0.0;
-            out_c = mu;
-            out_s = sd;
-            for (usize i = 0u; i < n; ++i) dst[i] = (src[i] - mu) * inv;
-        }
-        return Error::ok();
-    }
-    case 1: { // norm: p = param1 (default 2.0)
-        const f64 p = (!is_nan(param1) && param1 > 0.0) ? param1 : 2.0;
-        f64 l_norm = 0.0;
-        if (is_inf(p)) {
-            for (usize i = 0u; i < n; ++i) l_norm = max(l_norm, keel::abs(src[i]));
-        } else if (p == 1.0) {
-            for (usize i = 0u; i < n; ++i) l_norm += keel::abs(src[i]);
-        } else if (p == 2.0) {
-            f64 s = 0.0;
-            for (usize i = 0u; i < n; ++i) s += src[i] * src[i];
-            l_norm = keel::sqrt(s);
-        } else {
-            f64 s = 0.0;
-            for (usize i = 0u; i < n; ++i) s += keel::pow(keel::abs(src[i]), p);
-            l_norm = keel::pow(s, 1.0 / p);
-        }
-        const f64 inv = (l_norm != 0.0) ? (1.0 / l_norm) : 0.0;
-        out_c = 0.0;
-        out_s = l_norm;
-        for (usize i = 0u; i < n; ++i) dst[i] = src[i] * inv;
-        return Error::ok();
-    }
-    case 2: { // center: param1 NaN -> param2==1.0 ? median : mean; else numeric param1
-        f64 c = 0.0;
-        if (is_nan(param1)) {
-            c = (param2 == 1.0) ? slice_median(src, sa) : slice_mean(src.data(), n);
-        } else {
-            c = param1;
-        }
-        out_c = c;
-        out_s = 1.0;
-        for (usize i = 0u; i < n; ++i) dst[i] = src[i] - c;
-        return Error::ok();
-    }
-    case 3: { // scale: param1 NaN -> param2 (0=std, 1=first, 2=iqr, 3=mad); else numeric param1
-        f64 sc = 0.0;
-        if (is_nan(param1)) {
-            if (param2 == 1.0) sc = src[0];
-            else if (param2 == 2.0) sc = slice_iqr(src, sa);
-            else if (param2 == 3.0) sc = slice_mad(src, sa);
-            else sc = slice_std_sample(src.data(), n);
-        } else {
-            sc = param1;
-        }
-        const f64 inv = (sc != 0.0) ? (1.0 / sc) : 0.0;
-        out_c = 0.0;
-        out_s = sc;
-        for (usize i = 0u; i < n; ++i) dst[i] = src[i] * inv;
-        return Error::ok();
-    }
-    case 4: { // range: [rlo, rhi] = [param1, param2] (defaults [0, 1] when NaN)
-        const f64 rlo = is_nan(param1) ? 0.0 : param1;
-        const f64 rhi = is_nan(param2) ? 1.0 : param2;
-        f64 lo = src[0];
-        f64 hi = src[0];
-        for (usize i = 1u; i < n; ++i) {
-            if (src[i] < lo) lo = src[i];
-            if (src[i] > hi) hi = src[i];
-        }
-        const f64 r = hi - lo;
-        out_c = lo;
-        out_s = r;
-        if (r != 0.0) {
-            const f64 scl = (rhi - rlo) / r;
-            for (usize i = 0u; i < n; ++i) dst[i] = rlo + (src[i] - lo) * scl;
-        } else {
-            for (usize i = 0u; i < n; ++i) dst[i] = rlo;
-        }
-        return Error::ok();
-    }
-    case 5: { // medianiqr
-        const f64 med = slice_median(src, sa);
-        const f64 iqr_v = slice_iqr(src, sa);
-        const f64 inv = (iqr_v != 0.0) ? (1.0 / iqr_v) : 0.0;
-        out_c = med;
-        out_s = iqr_v;
-        for (usize i = 0u; i < n; ++i) dst[i] = (src[i] - med) * inv;
-        return Error::ok();
-    }
-    default:
-        return Error{ErrorCode::InvalidArgument};
-    }
+Error normalize_1d_f32(ArrayRef<f32> src, i32 method, f64 param1, f64 param2, MutArrayRef<f32> dst,
+                       f32& out_c, f32& out_s, Allocator* alloc) {
+    return normalize_1d_impl<f32>(src, method, param1, param2, dst, out_c, out_s, alloc);
 }
 
 // ============================================================================
@@ -2143,60 +2432,35 @@ Error mape_1d(ArrayRef<f64> f, ArrayRef<f64> a, ArrayRef<f64> w, bool omit_nan, 
 // ============================================================================
 
 Error nan_cov_matrix(MatRef<f64> x, i32 norm_flag, MutMatRef<f64> out_cov, Allocator* alloc) {
-    if (norm_flag != 0 && norm_flag != 1) return Error{ErrorCode::InvalidArgument};
-    const usize n = x.rows();
-    const usize p = x.cols();
-    if (out_cov.rows() != p || out_cov.cols() != p) return Error{ErrorCode::InvalidArgument};
-    if (p == 0u) return Error::ok();
+    return cov_matrix_real_impl<f64>(x, norm_flag, true, out_cov, alloc);
+}
 
-    ArenaTemp scratch = get_scratch(alloc);
-    Allocator* const sa = scratch.allocator();
+Error cov_matrix_f32(MatRef<f32> x, i32 norm_flag, bool omit_rows, MutMatRef<f32> out_cov,
+                     Allocator* alloc) {
+    return cov_matrix_real_impl<f32>(x, norm_flag, omit_rows, out_cov, alloc);
+}
 
-    Array<usize> keep(sa);
-    keep.reserve(n);
-    for (usize r = 0u; r < n; ++r) {
-        bool ok = true;
-        for (usize c = 0u; c < p; ++c) {
-            if (is_nan(x(r, c))) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) keep.push_back(r);
-    }
+Error cov_matrix_f64(MatRef<f64> x, i32 norm_flag, bool omit_rows, MutMatRef<f64> out_cov,
+                     Allocator* alloc) {
+    return cov_matrix_real_impl<f64>(x, norm_flag, omit_rows, out_cov, alloc);
+}
 
-    const usize m = keep.size();
-    if (m == 0u) {
-        for (usize j = 0u; j < p; ++j) {
-            for (usize i = 0u; i < p; ++i) out_cov(i, j) = keel::kNaN;
-        }
-        return Error::ok();
-    }
-    if (mul_overflows(m, p)) return Error{ErrorCode::Overflow};
+Error complex_cov_matrix_c32(MatRef<c32> x, i32 norm_flag, bool omit_rows, MutMatRef<c32> out_cov,
+                             Allocator* alloc) {
+    return complex_cov_matrix_impl<c32>(x, norm_flag, omit_rows, out_cov, alloc);
+}
 
-    Array<f64> tight(m * p, 0.0, sa);
-    for (usize c = 0u; c < p; ++c) {
-        f64 s = 0.0;
-        for (usize r = 0u; r < m; ++r) {
-            const f64 v = x(keep[r], c);
-            tight[c * m + r] = v;
-            s += v;
-        }
-        const f64 mean_c = s / as<f64>(m);
-        for (usize r = 0u; r < m; ++r) tight[c * m + r] -= mean_c;
-    }
+Error complex_cov_matrix_c64(MatRef<c64> x, i32 norm_flag, bool omit_rows, MutMatRef<c64> out_cov,
+                             Allocator* alloc) {
+    return complex_cov_matrix_impl<c64>(x, norm_flag, omit_rows, out_cov, alloc);
+}
 
-    const f64 divisor = (norm_flag == 0) ? max(1.0, as<f64>(m) - 1.0) : as<f64>(m);
-    for (usize i = 0u; i < p; ++i) {
-        for (usize j = i; j < p; ++j) {
-            f64 s = 0.0;
-            for (usize r = 0u; r < m; ++r) s += tight[i * m + r] * tight[j * m + r];
-            const f64 cov_ij = s / divisor;
-            out_cov(i, j) = cov_ij;
-            out_cov(j, i) = cov_ij;
-        }
-    }
-    return Error::ok();
+Error corrcoef_matrix_f32(MatRef<f32> x, bool omit_rows, MutMatRef<f32> out_r, Allocator* alloc) {
+    return corrcoef_matrix_impl<f32>(x, omit_rows, out_r, alloc);
+}
+
+Error corrcoef_matrix_f64(MatRef<f64> x, bool omit_rows, MutMatRef<f64> out_r, Allocator* alloc) {
+    return corrcoef_matrix_impl<f64>(x, omit_rows, out_r, alloc);
 }
 
 // ============================================================================
@@ -2286,7 +2550,11 @@ void dummyvar_from_indices(ArrayRef<i32> group_1based, usize k_cols, MutMatRef<f
     }
     for (usize i = 0u; i < n; ++i) {
         const i32 g = group_1based[i];
-        if (g >= 1 && as<usize>(g) <= k_cols) out_cm(i, as<usize>(g) - 1u) = 1.0;
+        if (g >= 1 && as<usize>(g) <= k_cols) {
+            out_cm(i, as<usize>(g) - 1u) = 1.0;
+        } else if (g == 0) {
+            for (usize j = 0u; j < k_cols; ++j) out_cm(i, j) = keel::kNaN;
+        }
     }
 }
 
