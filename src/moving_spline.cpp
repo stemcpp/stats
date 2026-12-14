@@ -400,7 +400,7 @@ void ppmak_repack_coefs(ArrayRef<f64> raw_coefs, usize cr, usize cc, usize eff_d
         const usize out_r = cr * pieces;
         for (usize m = 0; m < eff_k; ++m) {
             for (usize j = 0; j < pieces; ++j) {
-                const usize src_col = m * pieces + j;
+                const usize src_col = j * eff_k + m;
                 for (usize r = 0; r < cr; ++r) {
                     out_cm[(r + j * cr) + m * out_r] = raw_coefs[r + src_col * cr];
                 }
