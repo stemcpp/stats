@@ -995,8 +995,48 @@ Error halton_net(i64 skip, i64 leap, bool rr2_scramble, MutMatRef<f64> out, Allo
 // Lloyd K-Means Iteration (Column-Major X and Centroids)
 // ============================================================================
 
-Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
-                         MutArrayRef<i32> out_idx, MutArrayRef<f64> out_sumd, Allocator* alloc) {
+namespace {
+
+void normalize_row_kmeans(f64* row, usize d, bool center) noexcept {
+    if (center && d > 0u) {
+        f64 mu = 0.0;
+        for (usize j = 0u; j < d; ++j) mu += row[j];
+        mu /= as<f64>(d);
+        for (usize j = 0u; j < d; ++j) row[j] -= mu;
+    }
+    f64 n2 = 0.0;
+    for (usize j = 0u; j < d; ++j) n2 += row[j] * row[j];
+    const f64 nrm = keel::sqrt(n2);
+    if (nrm > 0.0) {
+        const f64 inv = 1.0 / nrm;
+        for (usize j = 0u; j < d; ++j) row[j] *= inv;
+    }
+}
+
+inline f64 kmeans_row_dist(const f64* a, const f64* b, usize d, DistanceMetric metric) noexcept {
+    if (metric == DistanceMetric::Cityblock) {
+        f64 s = 0.0;
+        for (usize j = 0u; j < d; ++j) s += keel::abs(a[j] - b[j]);
+        return s;
+    }
+    if (metric == DistanceMetric::Cosine || metric == DistanceMetric::Correlation) {
+        f64 dot = 0.0;
+        f64 b2 = 0.0;
+        for (usize j = 0u; j < d; ++j) {
+            dot += a[j] * b[j];
+            b2 += b[j] * b[j];
+        }
+        const f64 bn = keel::sqrt(b2);
+        return (bn > 0.0) ? max(0.0, 1.0 - dot / bn) : 1.0;
+    }
+    return sq_dist(a, b, d);
+}
+
+} // namespace
+
+Result<f64> kmeans_lloyd_ex(MatRef<f64> x, i32 max_iter, DistanceMetric metric,
+                            MutMatRef<f64> centroids, MutArrayRef<i32> out_idx,
+                            MutArrayRef<f64> out_sumd, Allocator* alloc) {
     const usize n = x.rows();
     const usize d = x.cols();
     const usize ku = centroids.rows();
@@ -1004,17 +1044,18 @@ Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
         centroids.cols() != d || out_idx.size() < n || out_sumd.size() < ku) {
         return Error{ErrorCode::InvalidArgument};
     }
-    if (max_iter <= 0) {
-        max_iter = 100;
+    if (metric != DistanceMetric::SqEuclidean && metric != DistanceMetric::Cityblock &&
+        metric != DistanceMetric::Cosine && metric != DistanceMetric::Correlation) {
+        return Error{ErrorCode::InvalidArgument};
     }
+    if (max_iter <= 0) max_iter = 100;
     const i32 k = as<i32>(ku);
-    for (usize i = 0; i < n; ++i) {
-        out_idx[i] = 0;
-    }
+    for (usize i = 0; i < n; ++i) out_idx[i] = 0;
 
     ArenaTemp scratch = get_scratch(alloc);
-    Array<f64> xv(n * d, 0.0, scratch.allocator());
-    Array<f64> cv(ku * d, 0.0, scratch.allocator());
+    Allocator* const sa = scratch.allocator();
+    Array<f64> xv(n * d, 0.0, sa);
+    Array<f64> cv(ku * d, 0.0, sa);
     for (usize i = 0; i < n; ++i) {
         for (usize j = 0; j < d; ++j) xv[i * d + j] = x(i, j);
     }
@@ -1022,8 +1063,16 @@ Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
         for (usize j = 0; j < d; ++j) cv[c * d + j] = centroids(c, j);
     }
 
-    Array<i32> counts(ku, 0, scratch.allocator());
-    Array<f64> cnext(ku * d, 0.0, scratch.allocator());
+    const bool is_angular = (metric == DistanceMetric::Cosine || metric == DistanceMetric::Correlation);
+    if (is_angular) {
+        const bool do_center = (metric == DistanceMetric::Correlation);
+        for (usize i = 0; i < n; ++i) normalize_row_kmeans(&xv[i * d], d, do_center);
+        for (usize c = 0; c < ku; ++c) normalize_row_kmeans(&cv[c * d], d, do_center);
+    }
+
+    Array<i32> counts(ku, 0, sa);
+    Array<f64> cnext(ku * d, 0.0, sa);
+    Array<f64> med_buf((metric == DistanceMetric::Cityblock) ? n : usize{0}, 0.0, sa);
 
     for (i32 iter = 0; iter < max_iter; ++iter) {
         bool changed = false;
@@ -1034,7 +1083,7 @@ Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
             i32 best = 0;
             f64 bd = keel::kInf;
             for (i32 c = 0; c < k; ++c) {
-                const f64 dist = sq_dist(xi, &cv[as<usize>(c) * d], d);
+                const f64 dist = kmeans_row_dist(xi, &cv[as<usize>(c) * d], d, metric);
                 if (dist < bd) {
                     bd = dist;
                     best = c;
@@ -1046,37 +1095,51 @@ Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
             }
             const usize bu = as<usize>(best);
             counts[bu] += 1;
-            for (usize j = 0; j < d; ++j) {
-                cnext[bu * d + j] += xi[j];
+            if (metric != DistanceMetric::Cityblock) {
+                for (usize j = 0; j < d; ++j) cnext[bu * d + j] += xi[j];
             }
         }
-        for (usize c = 0; c < ku; ++c) {
-            if (counts[c] > 0) {
-                const f64 inv = 1.0 / as<f64>(counts[c]);
+        if (metric == DistanceMetric::Cityblock) {
+            for (usize c = 0; c < ku; ++c) {
+                if (counts[c] <= 0) continue;
+                const i32 ci = as<i32>(c);
                 for (usize j = 0; j < d; ++j) {
-                    cv[c * d + j] = cnext[c * d + j] * inv;
+                    usize cnt = 0u;
+                    for (usize i = 0; i < n; ++i) {
+                        if (out_idx[i] == ci) med_buf[cnt++] = xv[i * d + j];
+                    }
+                    cv[c * d + j] = win_median_inplace(med_buf.data(), cnt);
+                }
+            }
+        } else {
+            for (usize c = 0; c < ku; ++c) {
+                if (counts[c] > 0) {
+                    const f64 inv = 1.0 / as<f64>(counts[c]);
+                    for (usize j = 0; j < d; ++j) cv[c * d + j] = cnext[c * d + j] * inv;
                 }
             }
         }
-        if (!changed) {
-            break;
-        }
+        if (!changed) break;
     }
 
     for (usize c = 0; c < ku; ++c) {
         out_sumd[c] = 0.0;
-        for (usize j = 0; j < d; ++j) {
-            centroids(c, j) = cv[c * d + j];
-        }
+        for (usize j = 0; j < d; ++j) centroids(c, j) = cv[c * d + j];
     }
     f64 out_total = 0.0;
     for (usize i = 0; i < n; ++i) {
         const usize c = as<usize>(out_idx[i]);
-        const f64 dist = sq_dist(&xv[i * d], &cv[c * d], d);
+        const f64 dist = kmeans_row_dist(&xv[i * d], &cv[c * d], d, metric);
         out_sumd[c] += dist;
         out_total += dist;
     }
     return out_total;
+}
+
+Result<f64> kmeans_lloyd(MatRef<f64> x, i32 max_iter, MutMatRef<f64> centroids,
+                         MutArrayRef<i32> out_idx, MutArrayRef<f64> out_sumd, Allocator* alloc) {
+    return kmeans_lloyd_ex(x, max_iter, DistanceMetric::SqEuclidean, centroids, out_idx, out_sumd,
+                           alloc);
 }
 
 } // namespace stem::stats

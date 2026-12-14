@@ -2177,7 +2177,7 @@ Error lhs_norm(MatRef<f64> mvn_samples, ArrayRef<f64> mu, MatRef<f64> sigma, boo
         for (usize i = 0u; i < n; ++i) {
             const f64 xi = smooth ? draw_uniform(rng) : 0.5;
             const f64 u = clamp((as<f64>(rank[i]) - xi) * inv_n, 1e-16, 1.0 - 1e-16);
-            out_cm(i, j) = (sdj > 0.0) ? norm_inv(u, muj, sdj) : muj;
+            out_cm(i, j) = (sdj > 0.0) ? norm_inv(u, muj, sdj) : keel::kNaN;
         }
     }
     return Error::ok();

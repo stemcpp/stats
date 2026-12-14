@@ -1361,6 +1361,11 @@ struct OutlierBounds {
 [[nodiscard]] Error halton_net(i64 skip, i64 leap, bool rr2_scramble, MutMatRef<f64> out,
                                Allocator* alloc = nullptr);
 
+/// Deterministic Lloyd k-means iteration supporting SqEuclidean, Cityblock, Cosine, and Correlation.
+[[nodiscard]] Result<f64> kmeans_lloyd_ex(MatRef<f64> x, i32 max_iter, DistanceMetric metric,
+                                          MutMatRef<f64> centroids, MutArrayRef<i32> out_idx,
+                                          MutArrayRef<f64> out_sumd, Allocator* alloc = nullptr);
+
 /// Deterministic Lloyd k-means iteration on `n x d` column-major `x` starting from `k x d`
 /// column-major `centroids` (updated in place). Writes 0-based `out_idx` (`n`), `out_sumd` (`k`),
 /// and returns total within-cluster squared distance.
