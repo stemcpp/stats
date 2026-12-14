@@ -39,12 +39,12 @@ f64 as89_upper(f64 d_stat, usize n, f64 n3c) noexcept {
     const f64 nd = as<f64>(n);
     const f64 x = (2.0 * (d_stat - 1.0) / n3c - 1.0) * keel::sqrt(nd - 1.0);
     const f64 y = x * x;
-    const f64 u = x * (c[0] + (c[1] + c[2] / nd) / nd +
-                       y * (-c[3] + (c[4] + c[5] / nd) / nd -
-                            y * (c[6] + c[7] / nd -
-                                 y * (c[8] - c[9] / nd + y * (c[10] - c[11] * y) / nd))) /
-                           nd) /
-                  nd;
+    const f64 b = 1.0 / nd;
+    const f64 u = x * b *
+                  (c[0] + b * (c[1] + c[2] * b) +
+                   y * (-c[3] + b * (c[4] + c[5] * b) -
+                        y * b * (c[6] + c[7] * b -
+                                 y * (c[8] - c[9] * b + y * b * (c[10] - c[11] * y)))));
     const f64 pv = u / keel::exp(0.5 * y) + 0.5 * keel::erfc(x * kInvSqrt2);
     return min(1.0, max(0.0, pv));
 }

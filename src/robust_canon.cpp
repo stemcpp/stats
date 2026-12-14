@@ -468,11 +468,11 @@ f64 robust_default_tune(RobustWeight wt) noexcept {
     return 1.0;
 }
 
-Result<f64> robustfit(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight, f64 tune,
-                      MutArrayRef<f64> out_beta, Allocator* alloc) {
+Result<RobustFitStats> robustfit_ex(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight, f64 tune,
+                                   Allocator* alloc) {
     const usize n = x.rows();
     const usize p = x.cols();
-    if (p == 0 || n <= p || y.size() < n || out_beta.size() < p) {
+    if (p == 0 || n <= p || y.size() < n) {
         return Error{ErrorCode::InvalidArgument};
     }
     if (is_nan(tune)) {
@@ -493,144 +493,514 @@ Result<f64> robustfit(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight, f64 t
         }
     }
 
+    Allocator* const out_alloc = alloc ? alloc : default_allocator();
     ArenaTemp scratch = get_scratch(alloc);
-    Array<f64> h(scratch.allocator());
-    compute_leverage(x.data(), n, p, h, scratch.allocator());
+    Allocator* const sa = scratch.allocator();
 
-    Array<f64> adj(n, 0.0, scratch.allocator());
+    Array<f64> q_mat(n * n, 0.0, sa);
+    Array<f64> r_full(n * p, 0.0, sa);
+    Array<usize> perm(p, 0u, sa);
+    KEEL_TRY(linalg::qr_pivoted(x, MutMatRef<f64>(q_mat.as_mut_ref(), n, n),
+                                MutMatRef<f64>(r_full.as_mut_ref(), n, p), perm.as_mut_ref(), sa));
+
+    RobustFitStats st(out_alloc);
+    const f64 dfe = as<f64>(n - p);
+    st.dfe = dfe;
+    st.rtol = as<f64>(max(n, p)) * Limits<f64>::kEpsilon * keel::abs(r_full[0]);
+    st.h.assign(n, 0.0);
+    st.qy.assign(p, 0.0);
+    st.r_mat.assign(p * p, 0.0);
+
+    Array<f64> adj(n, 0.0, sa);
     for (usize i = 0; i < n; ++i) {
-        adj[i] = 1.0 / keel::sqrt(1.0 - h[i]);
+        f64 hi = 0.0;
+        for (usize j = 0; j < p; ++j) {
+            const f64 qij = q_mat[i + j * n];
+            hi += qij * qij;
+        }
+        hi = min(1.0 - 1e-15, hi);
+        st.h[i] = hi;
+        adj[i] = 1.0 / keel::sqrt(max(1e-30, 1.0 - hi));
     }
+
+    Array<f64> qt_y(p, 0.0, sa);
+    for (usize j = 0; j < p; ++j) {
+        f64 s = 0.0;
+        for (usize i = 0; i < n; ++i) s += q_mat[i + j * n] * y[i];
+        qt_y[j] = s;
+        st.qy[perm[j]] = s;
+        for (usize i = 0; i <= j; ++i) {
+            st.r_mat[perm[i] + perm[j] * p] = r_full[i + j * n];
+        }
+    }
+
+    // Check R diag relative to Rtol for rank deficiency; solve R * bp = qt_y
+    Array<f64> bp(qt_y.as_ref(), sa);
+    for (usize ii = p; ii-- > 0;) {
+        const f64 rii = r_full[ii + ii * n];
+        if (keel::abs(rii) <= st.rtol) return Error{ErrorCode::Singular};
+        f64 rhs = bp[ii];
+        for (usize j = ii + 1; j < p; ++j) rhs -= r_full[ii + j * n] * bp[j];
+        bp[ii] = rhs / rii;
+    }
+
+    Array<f64> beta(p, 0.0, sa);
+    for (usize j = 0; j < p; ++j) beta[perm[j]] = bp[j];
+
+    f64 ss_ols = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        f64 pred = 0.0;
+        for (usize j = 0; j < p; ++j) pred += x(i, j) * beta[j];
+        const f64 ri = y[i] - pred;
+        ss_ols += ri * ri;
+    }
+    st.ols_s = keel::sqrt(ss_ols / dfe);
 
     f64 tiny_s = 1e-6 * sample_std_vec(y.slice(0, n));
-    if (!(tiny_s > 0.0)) {
-        tiny_s = 1.0;
-    }
+    if (!(tiny_s > 0.0)) tiny_s = 1.0;
 
-    Array<f64> w(n, 1.0, scratch.allocator());
-    Array<f64> beta(p, 0.0, scratch.allocator());
-    Array<f64> beta_prev(p, 0.0, scratch.allocator());
-    if (!weighted_ls(x.data(), n, p, y.data(), w.data(), beta.data(), scratch.allocator())) {
-        return Error{ErrorCode::Singular};
-    }
-
-    Array<f64> r(n, 0.0, scratch.allocator());
-    Array<f64> radj(n, 0.0, scratch.allocator());
-    f64 s = 1.0;
-    for (i32 it = 0; it < 50; ++it) {
-        for (usize i = 0; i < n; ++i) {
-            f64 pred = 0.0;
+    Array<f64> w(n, 1.0, sa);
+    Array<f64> beta_prev(p, 0.0, sa);
+    Array<f64> r(n, 0.0, sa);
+    Array<f64> radj(n, 0.0, sa);
+    if (weight != RobustWeight::Ols) {
+        for (i32 it = 0; it < 50; ++it) {
+            for (usize i = 0; i < n; ++i) {
+                f64 pred = 0.0;
+                for (usize j = 0; j < p; ++j) pred += x(i, j) * beta[j];
+                r[i] = y[i] - pred;
+                radj[i] = r[i] * adj[i];
+            }
+            const f64 sig = madsigma(radj.as_ref(), p, sa);
+            const f64 denom = max(sig, tiny_s) * tune;
+            for (usize i = 0; i < n; ++i) {
+                w[i] = robust_weight_val(weight, radj[i] / denom);
+            }
+            copy_n(beta.data(), p, beta_prev.data());
+            if (!weighted_ls(x.data(), n, p, y.data(), w.data(), beta.data(), sa)) {
+                copy_n(beta_prev.data(), p, beta.data());
+                break;
+            }
+            bool changed = false;
             for (usize j = 0; j < p; ++j) {
-                pred += x(i, j) * beta[j];
+                if (keel::abs(beta[j] - beta_prev[j]) >
+                    kSqrtEps * max(keel::abs(beta[j]), keel::abs(beta_prev[j]))) {
+                    changed = true;
+                }
             }
-            r[i] = y[i] - pred;
-            radj[i] = r[i] * adj[i];
-        }
-        s = madsigma(radj.as_ref(), p, scratch.allocator());
-        const f64 denom = max(s, tiny_s) * tune;
-        for (usize i = 0; i < n; ++i) {
-            w[i] = robust_weight_val(weight, radj[i] / denom);
-        }
-        copy_n(beta.data(), p, beta_prev.data());
-        if (!weighted_ls(x.data(), n, p, y.data(), w.data(), beta.data(), scratch.allocator())) {
-            copy_n(beta_prev.data(), p, beta.data());
-            break;
-        }
-
-        bool changed = false;
-        for (usize j = 0; j < p; ++j) {
-            if (keel::abs(beta[j] - beta_prev[j]) > kSqrtEps * max(keel::abs(beta[j]), keel::abs(beta_prev[j]))) {
-                changed = true;
-            }
-        }
-        if (!changed) {
-            break;
+            if (!changed) break;
         }
     }
 
-    copy_n(beta.data(), p, out_beta.data());
-    return s;
+    st.beta.assign(beta.as_ref());
+    st.resid.assign(n, 0.0);
+    st.w.assign(n, 1.0);
+    st.rstud.assign(n, 0.0);
+    for (usize i = 0; i < n; ++i) {
+        f64 pred = 0.0;
+        for (usize j = 0; j < p; ++j) pred += x(i, j) * beta[j];
+        st.resid[i] = y[i] - pred;
+        radj[i] = st.resid[i] * adj[i];
+    }
+    st.mad_s = madsigma(radj.as_ref(), p, sa);
+    const f64 st_scale = max(st.mad_s, tiny_s) * tune;
+
+    if (weight == RobustWeight::Ols) {
+        st.robust_s = st.ols_s;
+        st.s = st.ols_s;
+    } else {
+        constexpr f64 kFdStep = 1e-6;
+        f64 dpsi_sum = 0.0;
+        f64 weighted_ss = 0.0;
+        for (usize i = 0; i < n; ++i) {
+            const f64 ui = radj[i] / st_scale;
+            const f64 wi = robust_weight_val(weight, ui);
+            st.w[i] = wi;
+            const f64 rw = st.resid[i] * wi;
+            weighted_ss += rw * rw;
+            const f64 up = ui + kFdStep;
+            const f64 um = ui - kFdStep;
+            const f64 pp = up * robust_weight_val(weight, up);
+            const f64 pm = um * robust_weight_val(weight, um);
+            dpsi_sum += (pp - pm) / (2.0 * kFdStep);
+        }
+        const f64 m_dpsi = dpsi_sum / as<f64>(n);
+        if (m_dpsi > 0.0) {
+            const f64 k_corr = 1.0 + (as<f64>(p) / as<f64>(n)) * (1.0 - m_dpsi) / m_dpsi;
+            st.robust_s = k_corr * keel::sqrt(weighted_ss / dfe) / m_dpsi;
+        } else {
+            st.robust_s = st.mad_s;
+        }
+        const f64 p2 = as<f64>(p * p);
+        const f64 floor_s = keel::sqrt((st.ols_s * st.ols_s * p2 + st.robust_s * st.robust_s * dfe) /
+                                       (p2 + dfe));
+        st.s = max(st.robust_s, floor_s);
+    }
+
+    const f64 r_div = (st.s > 0.0) ? st.s : 1.0;
+    for (usize i = 0; i < n; ++i) st.rstud[i] = radj[i] / r_div;
+
+    Array<f64> xtx(p * p, 0.0, sa);
+    for (usize j = 0; j < p; ++j) {
+        for (usize k = 0; k < p; ++k) {
+            f64 acc = 0.0;
+            for (usize i = 0; i < n; ++i) acc += x(i, j) * x(i, k);
+            xtx[j * p + k] = acc;
+        }
+    }
+    Array<f64> inv_xtx(sa);
+    if (!invert_row_major(xtx.as_ref(), p, inv_xtx, sa)) return Error{ErrorCode::Singular};
+
+    st.covb.assign(p * p, 0.0);
+    st.se.assign(p, 0.0);
+    st.t.assign(p, 0.0);
+    st.p.assign(p, 0.0);
+    st.coeffcorr.assign(p * p, 0.0);
+    const f64 s2 = st.s * st.s;
+    for (usize j = 0; j < p; ++j) {
+        for (usize k = 0; k < p; ++k) st.covb[j + k * p] = s2 * inv_xtx[j * p + k];
+        st.se[j] = keel::sqrt(max(0.0, st.covb[j + j * p]));
+        st.t[j] = (st.se[j] > 0.0) ? (beta[j] / st.se[j]) : 0.0;
+        st.p[j] = 2.0 * t_cdf(-keel::abs(st.t[j]), dfe);
+    }
+    for (usize j = 0; j < p; ++j) {
+        for (usize k = 0; k < p; ++k) {
+            const f64 d_jk = st.se[j] * st.se[k];
+            st.coeffcorr[j + k * p] = (d_jk > 0.0) ? (st.covb[j + k * p] / d_jk) : (j == k ? 1.0 : 0.0);
+        }
+    }
+    return st;
 }
 
-Error robustcov(MatRef<f64> x, MutMatRef<f64> out_sigma, MutArrayRef<f64> out_mu,
-                Allocator* alloc) {
+Result<f64> robustfit(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight, f64 tune,
+                      MutArrayRef<f64> out_beta, Allocator* alloc) {
+    if (out_beta.size() < x.cols()) return Error{ErrorCode::InvalidArgument};
+    auto st_res = robustfit_ex(x, y, weight, tune, alloc);
+    if (st_res.is_err()) return st_res.error();
+    copy_n(st_res->beta.data(), st_res->beta.size(), out_beta.data());
+    return st_res->s;
+}
+
+namespace {
+
+f64 slice_median(ArrayRef<f64> v, Allocator* alloc) {
+    const usize n = v.size();
+    if (n == 0) return 0.0;
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<f64> tmp(v, scratch.allocator());
+    sort(tmp.begin(), tmp.end());
+    if ((n & 1u) != 0) return tmp[n / 2u];
+    return 0.5 * (tmp[n / 2u - 1u] + tmp[n / 2u]);
+}
+
+Pair<f64, f64> ogk_tau_loc_scale(ArrayRef<f64> u, Allocator* alloc) {
+    const usize n = u.size();
+    if (n == 0) return {0.0, 0.0};
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    const f64 med = slice_median(u, sa);
+    Array<f64> ad(n, 0.0, sa);
+    for (usize i = 0; i < n; ++i) ad[i] = keel::abs(u[i] - med);
+    f64 s0 = 1.4826022185056018 * slice_median(ad.as_ref(), sa);
+    if (!(s0 > 0.0)) s0 = sample_std_vec(u);
+    if (!(s0 > 0.0)) return {med, 0.0};
+    f64 wsum = 0.0;
+    f64 wusum = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        const f64 t = (u[i] - med) / (4.5 * s0);
+        if (keel::abs(t) < 1.0) {
+            const f64 wt = (1.0 - t * t) * (1.0 - t * t);
+            wsum += wt;
+            wusum += wt * u[i];
+        }
+    }
+    const f64 loc = (wsum > 0.0) ? (wusum / wsum) : med;
+    f64 rho_sum = 0.0;
+    for (usize i = 0; i < n; ++i) {
+        const f64 z = (u[i] - loc) / s0;
+        rho_sum += min(z * z, 9.0);
+    }
+    constexpr f64 kTauConsistency = 0.92768; // E_{N(0,1)}[min(Z^2, 3^2)]
+    const f64 sc = s0 * keel::sqrt((rho_sum / as<f64>(n)) / kTauConsistency);
+    return {loc, sc};
+}
+
+void mean_cov_subset_ddof(const f64* x, usize n_orig, usize d, ArrayRef<usize> keep,
+                          bool sample_denom, Array<f64>& mu, Array<f64>& cov, Allocator* alloc) {
+    const usize k = keep.size();
+    mu.assign(d, 0.0);
+    for (usize idx = 0; idx < k; ++idx) {
+        const usize row = keep[idx];
+        for (usize j = 0; j < d; ++j) mu[j] += x[j * n_orig + row];
+    }
+    for (usize j = 0; j < d; ++j) mu[j] /= as<f64>(k);
+    cov.assign(d * d, 0.0);
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<f64> diff(d, 0.0, scratch.allocator());
+    for (usize idx = 0; idx < k; ++idx) {
+        const usize row = keep[idx];
+        for (usize j = 0; j < d; ++j) diff[j] = x[j * n_orig + row] - mu[j];
+        for (usize a = 0; a < d; ++a) {
+            for (usize b = 0; b < d; ++b) cov[a * d + b] += diff[a] * diff[b];
+        }
+    }
+    const f64 denom = sample_denom ? as<f64>(k > 1 ? k - 1 : 1) : as<f64>(max<usize>(1u, k));
+    for (usize i = 0; i < d * d; ++i) cov[i] /= denom;
+}
+
+bool compute_mahal_sq(const f64* x, usize n, usize d, ArrayRef<f64> mu, ArrayRef<f64> cov,
+                      MutArrayRef<f64> out_md2, Allocator* alloc) {
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* const sa = scratch.allocator();
+    Array<f64> inv_c(sa);
+    if (!invert_row_major(cov, d, inv_c, sa)) return false;
+    Array<f64> diff(d, 0.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        for (usize j = 0; j < d; ++j) diff[j] = x[j * n + i] - mu[j];
+        f64 md = 0.0;
+        for (usize a = 0; a < d; ++a) {
+            for (usize b = 0; b < d; ++b) md += diff[a] * inv_c[a * d + b] * diff[b];
+        }
+        out_md2[i] = max(0.0, md);
+    }
+    return true;
+}
+
+} // namespace
+
+Error robustcov_ex(MatRef<f64> x, const RobustCovOptions& opts, MutMatRef<f64> out_sigma,
+                   MutArrayRef<f64> out_mu, MutArrayRef<f64> out_mah,
+                   MutArrayRef<u8> out_outliers, Allocator* alloc) {
     const usize n = x.rows();
     const usize d = x.cols();
     if (d == 0 || n <= d + 1 || (d > Limits<usize>::kMax / d) || out_sigma.rows() != d ||
         out_sigma.cols() != d || out_mu.size() < d) {
         return Error{ErrorCode::InvalidArgument};
     }
+    if (!out_mah.empty() && out_mah.size() < n) return Error{ErrorCode::InvalidArgument};
+    if (!out_outliers.empty() && out_outliers.size() < n) return Error{ErrorCode::InvalidArgument};
     const ArrayRef<f64> x_flat = x.flat();
     for (usize i = 0; i < x_flat.size(); ++i) {
-        if (!is_finite(x_flat[i])) {
-            return Error{ErrorCode::InvalidArgument};
-        }
+        if (!is_finite(x_flat[i])) return Error{ErrorCode::InvalidArgument};
     }
 
     ArenaTemp scratch = get_scratch(alloc);
-    Array<usize> keep(n, 0, scratch.allocator());
-    for (usize i = 0; i < n; ++i) {
-        keep[i] = i;
-    }
+    Allocator* const sa = scratch.allocator();
+    Array<f64> mu(d, 0.0, sa);
+    Array<f64> cov(d * d, 0.0, sa);
+    Array<f64> md2(n, 0.0, sa);
 
-    Array<f64> mu(scratch.allocator());
-    Array<f64> cov(scratch.allocator());
-    Array<f64> inv_c(scratch.allocator());
-    mean_cov_subset(x.data(), n, d, keep.as_ref(), mu, cov, scratch.allocator());
+    if (opts.method == RobustCovMethod::Ogk) {
+        const usize niters = max<usize>(1u, opts.num_ogk_iter);
+        Array<f64> y(x_flat, sa);
+        Array<f64> z(n * d, 0.0, sa);
+        Array<f64> u(d * d, 0.0, sa);
+        Array<f64> eigvecs(d * d, 0.0, sa);
+        Array<f64> eigvals(d, 0.0, sa);
+        Array<f64> a_mat(d * d, 0.0, sa);
+        for (usize j = 0; j < d; ++j) a_mat[j * d + j] = 1.0;
 
-    const usize h = min<usize>(n, as<usize>(keel::ceil(0.75 * as<f64>(n))));
-    Array<usize> prev_keep(scratch.allocator());
-    Array<f64> diff(d, 0.0, scratch.allocator());
-    Array<Pair<f64, usize>> pairs(n, Pair<f64, usize>{0.0, 0}, scratch.allocator());
-    Array<usize> new_keep(h, 0, scratch.allocator());
+        Array<f64> d_sc(d, 1.0, sa);
+        Array<f64> plus_v(n, 0.0, sa);
+        Array<f64> minus_v(n, 0.0, sa);
+        Array<f64> y_next(n * d, 0.0, sa);
+        Array<f64> a_next(d * d, 0.0, sa);
 
-    for (i32 it = 0; it < 30; ++it) {
-        if (!invert_row_major(cov.as_ref(), d, inv_c, scratch.allocator())) {
-            break;
-        }
-        for (usize i = 0; i < n; ++i) {
+        for (usize it = 0; it < niters; ++it) {
             for (usize j = 0; j < d; ++j) {
-                diff[j] = x(i, j) - mu[j];
+                const auto ls = ogk_tau_loc_scale(ArrayRef<f64>(y.data() + j * n, n), sa);
+                d_sc[j] = (ls.second > 0.0) ? ls.second : 1.0;
+                const f64 inv_s = 1.0 / d_sc[j];
+                for (usize i = 0; i < n; ++i) z[j * n + i] = y[j * n + i] * inv_s;
             }
-            f64 md = 0.0;
-            for (usize a = 0; a < d; ++a) {
-                for (usize b = 0; b < d; ++b) {
-                    md += diff[a] * inv_c[a * d + b] * diff[b];
+            for (usize j = 0; j < d; ++j) {
+                u[j + j * d] = 1.0;
+                for (usize k = j + 1; k < d; ++k) {
+                    for (usize i = 0; i < n; ++i) {
+                        plus_v[i] = z[j * n + i] + z[k * n + i];
+                        minus_v[i] = z[j * n + i] - z[k * n + i];
+                    }
+                    const f64 sp = ogk_tau_loc_scale(plus_v.as_ref(), sa).second;
+                    const f64 sm = ogk_tau_loc_scale(minus_v.as_ref(), sa).second;
+                    const f64 ujk = 0.25 * (sp * sp - sm * sm);
+                    u[j + k * d] = ujk;
+                    u[k + j * d] = ujk;
                 }
             }
-            pairs[i] = {md, i};
+            KEEL_TRY(linalg::eig_sym(MatRef<f64>(u.as_ref(), d, d),
+                                     MutMatRef<f64>(eigvecs.as_mut_ref(), d, d),
+                                     eigvals.as_mut_ref(), sa));
+            // y <- z * E
+            for (usize col = 0; col < d; ++col) {
+                for (usize i = 0; i < n; ++i) {
+                    f64 acc = 0.0;
+                    for (usize k = 0; k < d; ++k) acc += z[k * n + i] * eigvecs[k + col * d];
+                    y_next[col * n + i] = acc;
+                }
+            }
+            y.assign(y_next.as_ref());
+            // A <- A * diag(d_sc) * E
+            for (usize r = 0; r < d; ++r) {
+                for (usize c = 0; c < d; ++c) {
+                    f64 acc = 0.0;
+                    for (usize k = 0; k < d; ++k) acc += a_mat[r * d + k] * d_sc[k] * eigvecs[k + c * d];
+                    a_next[r * d + c] = acc;
+                }
+            }
+            a_mat.assign(a_next.as_ref());
         }
-        if (h < n) {
-            nth_element(pairs.begin(), pairs.begin() + h, pairs.end());
-        }
-        for (usize i = 0; i < h; ++i) {
-            new_keep[i] = pairs[i].second;
-        }
-        sort(new_keep.begin(), new_keep.end());
-        if (new_keep.size() == prev_keep.size() &&
-            equal(new_keep.begin(), new_keep.end(), prev_keep.begin())) {
-            break;
-        }
-        prev_keep.resize(h);
-        copy_n(new_keep.data(), h, prev_keep.data());
-        mean_cov_subset(x.data(), n, d, prev_keep.as_ref(), mu, cov, scratch.allocator());
-    }
 
-    const f64 h_ratio = as<f64>(h) / as<f64>(n);
-    const f64 q = chi2_inv(h_ratio, as<f64>(d));
-    const f64 f_dp2 = chi2_cdf(q, as<f64>(d + 2));
-    const f64 scale = (f_dp2 > 0.0) ? (h_ratio / f_dp2) : 1.0;
-    for (usize i = 0; i < d * d; ++i) {
-        cov[i] *= scale;
+        Array<f64> m_y(d, 0.0, sa);
+        Array<f64> v_y(d, 0.0, sa);
+        for (usize j = 0; j < d; ++j) {
+            const auto ls = ogk_tau_loc_scale(ArrayRef<f64>(y.data() + j * n, n), sa);
+            m_y[j] = ls.first;
+            v_y[j] = ls.second * ls.second;
+        }
+        for (usize r = 0; r < d; ++r) {
+            f64 mr_acc = 0.0;
+            for (usize k = 0; k < d; ++k) mr_acc += a_mat[r * d + k] * m_y[k];
+            mu[r] = mr_acc;
+            for (usize c = 0; c < d; ++c) {
+                f64 sc_acc = 0.0;
+                for (usize k = 0; k < d; ++k) sc_acc += a_mat[r * d + k] * v_y[k] * a_mat[c * d + k];
+                cov[r * d + c] = sc_acc;
+            }
+        }
+
+        if (compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+            const f64 med_d2 = slice_median(md2.as_ref(), sa);
+            const f64 cutoff = chi2_inv(0.9, as<f64>(d)) * med_d2 / chi2_inv(0.5, as<f64>(d));
+            Array<usize> keep(sa);
+            for (usize i = 0; i < n; ++i) {
+                if (md2[i] <= cutoff) keep.push_back(i);
+            }
+            if (keep.size() <= d) {
+                keep.clear();
+                for (usize i = 0; i < n; ++i) keep.push_back(i);
+            }
+            mean_cov_subset_ddof(x.data(), n, d, keep.as_ref(), false, mu, cov, sa);
+        }
+    } else if (opts.method == RobustCovMethod::OliveHawkins) {
+        const usize h = max<usize>(d + 1u, min<usize>(n, (n + d + 1u) / 2u));
+        Array<usize> keep(sa);
+        if (opts.start == RobustCovStart::MedianBall) {
+            Array<f64> m_med(d, 0.0, sa);
+            for (usize j = 0; j < d; ++j) {
+                m_med[j] = slice_median(ArrayRef<f64>(x.data() + j * n, n), sa);
+            }
+            Array<Pair<f64, usize>> dists(n, Pair<f64, usize>{0.0, 0u}, sa);
+            for (usize i = 0; i < n; ++i) {
+                f64 ds = 0.0;
+                for (usize j = 0; j < d; ++j) {
+                    const f64 df = x(i, j) - m_med[j];
+                    ds += df * df;
+                }
+                dists[i] = {ds, i};
+            }
+            const usize h0 = max<usize>(d + 1u, (n + 1u) / 2u);
+            nth_element(dists.begin(), dists.begin() + h0, dists.end());
+            keep.resize(h0);
+            for (usize i = 0; i < h0; ++i) keep[i] = dists[i].second;
+            sort(keep.begin(), keep.end());
+        } else {
+            keep.resize(n);
+            for (usize i = 0; i < n; ++i) keep[i] = i;
+        }
+        mean_cov_subset_ddof(x.data(), n, d, keep.as_ref(), false, mu, cov, sa);
+
+        Array<usize> prev_keep(sa);
+        Array<Pair<f64, usize>> pairs(n, Pair<f64, usize>{0.0, 0u}, sa);
+        Array<usize> new_keep(h, 0u, sa);
+        for (i32 it = 0; it < 30; ++it) {
+            if (!compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+                break;
+            }
+            for (usize i = 0; i < n; ++i) pairs[i] = {md2[i], i};
+            if (h < n) nth_element(pairs.begin(), pairs.begin() + h, pairs.end());
+            for (usize i = 0; i < h; ++i) new_keep[i] = pairs[i].second;
+            sort(new_keep.begin(), new_keep.end());
+            if (new_keep.size() == prev_keep.size() &&
+                equal(new_keep.begin(), new_keep.end(), prev_keep.begin())) {
+                break;
+            }
+            prev_keep.assign(new_keep.as_ref());
+            mean_cov_subset_ddof(x.data(), n, d, prev_keep.as_ref(), false, mu, cov, sa);
+        }
+
+        if (compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+            const f64 q50 = chi2_inv(0.5, as<f64>(d));
+            const f64 c1 = slice_median(md2.as_ref(), sa) / q50;
+            const f64 q975 = chi2_inv(0.975, as<f64>(d));
+            Array<usize> rew_keep(sa);
+            for (usize i = 0; i < n; ++i) {
+                const f64 scaled_d2 = (c1 > 0.0) ? (md2[i] / c1) : md2[i];
+                if (scaled_d2 <= q975) rew_keep.push_back(i);
+            }
+            if (rew_keep.size() > d) {
+                mean_cov_subset_ddof(x.data(), n, d, rew_keep.as_ref(), false, mu, cov, sa);
+            }
+            if (compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+                const f64 c2 = slice_median(md2.as_ref(), sa) / q50;
+                if (c2 > 0.0) {
+                    for (usize i = 0; i < d * d; ++i) cov[i] *= c2;
+                }
+            }
+        }
+    } else {
+        Array<usize> keep(n, 0, sa);
+        for (usize i = 0; i < n; ++i) keep[i] = i;
+        mean_cov_subset(x.data(), n, d, keep.as_ref(), mu, cov, sa);
+
+        const usize h = min<usize>(n, as<usize>(keel::ceil((1.0 - opts.outlier_fraction) * as<f64>(n))));
+        Array<usize> prev_keep(sa);
+        Array<Pair<f64, usize>> pairs(n, Pair<f64, usize>{0.0, 0}, sa);
+        Array<usize> new_keep(h, 0, sa);
+
+        for (i32 it = 0; it < 30; ++it) {
+            if (!compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+                break;
+            }
+            for (usize i = 0; i < n; ++i) pairs[i] = {md2[i], i};
+            if (h < n) nth_element(pairs.begin(), pairs.begin() + h, pairs.end());
+            for (usize i = 0; i < h; ++i) new_keep[i] = pairs[i].second;
+            sort(new_keep.begin(), new_keep.end());
+            if (new_keep.size() == prev_keep.size() &&
+                equal(new_keep.begin(), new_keep.end(), prev_keep.begin())) {
+                break;
+            }
+            prev_keep.assign(new_keep.as_ref());
+            mean_cov_subset(x.data(), n, d, prev_keep.as_ref(), mu, cov, sa);
+        }
+
+        const f64 h_ratio = as<f64>(h) / as<f64>(n);
+        const f64 q = chi2_inv(h_ratio, as<f64>(d));
+        const f64 f_dp2 = chi2_cdf(q, as<f64>(d + 2));
+        const f64 scale = (f_dp2 > 0.0) ? (h_ratio / f_dp2) : 1.0;
+        for (usize i = 0; i < d * d; ++i) cov[i] *= scale;
     }
 
     for (usize i = 0; i < d; ++i) {
-        for (usize j = 0; j < d; ++j) {
-            out_sigma(i, j) = cov[i * d + j];
-        }
+        for (usize j = 0; j < d; ++j) out_sigma(i, j) = cov[i * d + j];
     }
     copy_n(mu.data(), d, out_mu.data());
+
+    if (!out_mah.empty() || !out_outliers.empty()) {
+        if (!compute_mahal_sq(x.data(), n, d, mu.as_ref(), cov.as_ref(), md2.as_mut_ref(), sa)) {
+            fill(md2.begin(), md2.end(), 0.0);
+        }
+        const f64 thresh = chi2_inv(0.975, as<f64>(d));
+        for (usize i = 0; i < n; ++i) {
+            if (!out_mah.empty()) out_mah[i] = keel::sqrt(max(0.0, md2[i]));
+            if (!out_outliers.empty()) out_outliers[i] = (md2[i] > thresh) ? u8{1} : u8{0};
+        }
+    }
     return Error::ok();
+}
+
+Error robustcov(MatRef<f64> x, MutMatRef<f64> out_sigma, MutArrayRef<f64> out_mu,
+                Allocator* alloc) {
+    return robustcov_ex(x, RobustCovOptions{}, out_sigma, out_mu, {}, {}, alloc);
 }
 
 // ============================================================================

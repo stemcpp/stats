@@ -658,15 +658,24 @@ Error ridge(MatRef<f64> x, ArrayRef<f64> y, ArrayRef<f64> k_vals, bool scaled, M
     return Error::ok();
 }
 
-Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink link,
-                         Allocator* alloc) {
+Result<GlmFitOut> glmfit_ex(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink link,
+                            const GlmFitOptions& opts, Allocator* alloc) {
     const usize n = y.size();
     const usize p_in = x.empty() ? 0u : x.cols();
     if (!x.empty() && x.rows() != n) {
         return Error{ErrorCode::InvalidArgument};
     }
-    const usize p = p_in + 1;
-    if (n == 0 || mul_overflows(n, p) || mul_overflows(p, p) || n <= p) {
+    if (!opts.binom_n.empty() && opts.binom_n.size() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!opts.weights.empty() && opts.weights.size() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    if (!opts.offset.empty() && opts.offset.size() != n) {
+        return Error{ErrorCode::InvalidArgument};
+    }
+    const usize p = opts.add_constant ? (p_in + 1u) : p_in;
+    if (n == 0 || p == 0 || mul_overflows(n, p) || mul_overflows(p, p) || n <= p) {
         return Error{ErrorCode::InvalidArgument};
     }
 
@@ -677,16 +686,44 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
     ArenaTemp scratch = get_scratch(alloc);
     Allocator* const sa = scratch.allocator();
 
-    Array<f64> xb(n * p, 0.0, sa);
-    for (usize i = 0; i < n; ++i) xb[i] = 1.0;
-    for (usize j = 0; j < p_in; ++j) {
-        for (usize i = 0; i < n; ++i) xb[(j + 1) * n + i] = x(i, j);
+    Array<f64> y_prop(n, 0.0, sa);
+    Array<f64> pw(n, 1.0, sa);
+    for (usize i = 0; i < n; ++i) {
+        const f64 uw = opts.weights.empty() ? 1.0 : opts.weights[i];
+        if (!is_finite(uw) || uw < 0.0) return Error{ErrorCode::InvalidArgument};
+        if (distr == GlmDist::Binomial && !opts.binom_n.empty()) {
+            const f64 ni = opts.binom_n[i];
+            if (!is_finite(ni) || ni <= 0.0 || y[i] < 0.0 || y[i] > ni) {
+                return Error{ErrorCode::InvalidArgument};
+            }
+            y_prop[i] = y[i] / ni;
+            pw[i] = uw * ni;
+        } else {
+            y_prop[i] = y[i];
+            pw[i] = uw;
+        }
     }
+
+    Array<f64> xb(n * p, 0.0, sa);
+    if (opts.add_constant) {
+        for (usize i = 0; i < n; ++i) xb[i] = 1.0;
+        for (usize j = 0; j < p_in; ++j) {
+            for (usize i = 0; i < n; ++i) xb[(j + 1u) * n + i] = x(i, j);
+        }
+    } else {
+        for (usize j = 0; j < p_in; ++j) {
+            for (usize i = 0; i < n; ++i) xb[j * n + i] = x(i, j);
+        }
+    }
+
+    auto off_at = [&](usize i) noexcept -> f64 {
+        return opts.offset.empty() ? 0.0 : opts.offset[i];
+    };
 
     Array<f64> mu(n, 0.0, sa);
     Array<f64> eta(n, 0.0, sa);
     for (usize i = 0; i < n; ++i) {
-        mu[i] = initial_mu(y[i], distr);
+        mu[i] = initial_mu(y_prop[i], distr);
         switch (link) {
             case GlmLink::Identity:
                 eta[i] = mu[i];
@@ -736,8 +773,8 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
         for (usize i = 0; i < n; ++i) {
             const f64 de = deta_dmu(mu[i], link);
             const f64 v = variance_fn(mu[i], distr);
-            w[i] = 1.0 / (v * de * de + 1e-30);
-            z[i] = eta[i] + (y[i] - mu[i]) * de;
+            w[i] = pw[i] / (v * de * de + 1e-30);
+            z[i] = (eta[i] - off_at(i)) + (y_prop[i] - mu[i]) * de;
         }
         for (usize i = 0; i < p; ++i) {
             for (usize j = 0; j < p; ++j) {
@@ -759,7 +796,7 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
             beta[j] = b[j];
         }
         for (usize i = 0; i < n; ++i) {
-            f64 e = 0.0;
+            f64 e = off_at(i);
             for (usize j = 0; j < p; ++j) e += xb[j * n + i] * beta[j];
             eta[i] = e;
             mu[i] = inv_link(e, link);
@@ -779,20 +816,66 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
     f64 pearson_chi2 = 0.0;
     out.wts.resize(n);
     out.resid.resize(n);
+    out.residp.resize(n);
+    out.residd.resize(n);
+    out.resida.resize(n);
+    const f64 beta23 = keel::exp(2.0 * keel::lgamma(2.0 / 3.0) - keel::lgamma(4.0 / 3.0));
     for (usize i = 0; i < n; ++i) {
-        dev += dev_term(y[i], mu[i], distr);
+        const f64 di = pw[i] * dev_term(y_prop[i], mu[i], distr);
+        dev += di;
         const f64 de = deta_dmu(mu[i], link);
         const f64 v = max(variance_fn(mu[i], distr), 1e-30);
-        out.wts[i] = 1.0 / (v * de * de + 1e-30);
-        const f64 r = y[i] - mu[i];
-        out.resid[i] = r;
-        pearson_chi2 += (r * r) / v;
+        out.wts[i] = pw[i] / (v * de * de + 1e-30);
+        const f64 r_prop = y_prop[i] - mu[i];
+        out.resid[i] = (distr == GlmDist::Binomial && !opts.binom_n.empty())
+            ? (y[i] - opts.binom_n[i] * mu[i])
+            : r_prop;
+        out.residp[i] = r_prop * keel::sqrt(pw[i] / v);
+        out.residd[i] = ((r_prop >= 0.0) ? 1.0 : -1.0) * keel::sqrt(max(0.0, di));
+        pearson_chi2 += pw[i] * (r_prop * r_prop) / v;
+
+        switch (distr) {
+            case GlmDist::Normal:
+                out.resida[i] = r_prop * keel::sqrt(pw[i]);
+                break;
+            case GlmDist::Poisson: {
+                const f64 yp = max(y_prop[i], 0.0);
+                const f64 mp = max(mu[i], 1e-12);
+                const f64 y23 = (yp > 0.0) ? keel::pow(yp, 2.0 / 3.0) : 0.0;
+                const f64 m23 = keel::pow(mp, 2.0 / 3.0);
+                out.resida[i] = 1.5 * keel::sqrt(pw[i]) * (y23 - m23) / keel::pow(mp, 1.0 / 6.0);
+                break;
+            }
+            case GlmDist::Binomial: {
+                const f64 mp = clamp(mu[i], 1e-12, 1.0 - 1e-12);
+                const f64 yp = clamp(y_prop[i], 0.0, 1.0);
+                const f64 denom = keel::pow(mp * (1.0 - mp), 1.0 / 6.0);
+                out.resida[i] = keel::sqrt(pw[i]) * beta23 *
+                    (beta_cdf(yp, 2.0 / 3.0, 2.0 / 3.0) - beta_cdf(mp, 2.0 / 3.0, 2.0 / 3.0)) /
+                    denom;
+                break;
+            }
+            case GlmDist::Gamma: {
+                const f64 yp = max(y_prop[i], 1e-12);
+                const f64 mp = max(mu[i], 1e-12);
+                out.resida[i] = 3.0 * keel::sqrt(pw[i]) * (keel::pow(yp / mp, 1.0 / 3.0) - 1.0);
+                break;
+            }
+            case GlmDist::InverseGaussian: {
+                const f64 yp = max(y_prop[i], 1e-12);
+                const f64 mp = max(mu[i], 1e-12);
+                out.resida[i] = keel::sqrt(pw[i]) * (keel::log(yp) - keel::log(mp)) / keel::sqrt(mp);
+                break;
+            }
+        }
     }
 
     const f64 dfe = as<f64>(n - p);
     const f64 sfit = keel::sqrt(max(0.0, dev) / dfe);
-    const bool estdisp = (distr == GlmDist::Normal || distr == GlmDist::Gamma ||
-                          distr == GlmDist::InverseGaussian);
+    const bool estdisp = opts.has_estdisp
+        ? opts.estdisp_val
+        : (distr == GlmDist::Normal || distr == GlmDist::Gamma ||
+           distr == GlmDist::InverseGaussian);
     const f64 s_disp =
         !estdisp ? 1.0 : ((distr == GlmDist::Normal) ? sfit : keel::sqrt(pearson_chi2 / dfe));
 
@@ -828,10 +911,14 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
 
     out.se.resize(p);
     out.t_stat.resize(p);
+    out.p_val.resize(p);
     for (usize j = 0; j < p; ++j) {
         const f64 sej = keel::sqrt(max(0.0, out.covb[j + j * p]));
         out.se[j] = sej;
-        out.t_stat[j] = (sej > 0.0) ? (beta[j] / sej) : 0.0;
+        const f64 tj = (sej > 0.0) ? (beta[j] / sej) : 0.0;
+        out.t_stat[j] = tj;
+        out.p_val[j] = estdisp ? (2.0 * t_cdf(-keel::abs(tj), dfe))
+                               : (2.0 * norm_cdf(-keel::abs(tj), 0.0, 1.0));
     }
 
     out.coeffcorr.resize(p * p);
@@ -844,6 +931,11 @@ Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink 
         }
     }
     return out;
+}
+
+Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr, GlmLink link,
+                         Allocator* alloc) {
+    return glmfit_ex(x, y, distr, link, GlmFitOptions{}, alloc);
 }
 
 f64 glm_link(f64 mu, GlmLink link, f64 power) noexcept {

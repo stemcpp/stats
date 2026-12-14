@@ -346,6 +346,27 @@ enum class GlmFamily : u8 {
     Poisson,
 };
 
+struct LassoOptions {
+    f64 alpha = 1.0;
+    bool standardize = true;
+    f64 rel_tol = 1e-4;
+    ArrayRef<f64> weights{};
+};
+
+/// Weighted coordinate-descent LASSO / elastic-net (`alpha in (0, 1]`).
+/// `out_mse` and `out_df` may be empty if not requested.
+[[nodiscard]] Error lasso_ex(MatRef<f64> x, ArrayRef<f64> y, ArrayRef<f64> lambdas,
+                             const LassoOptions& opts, MutMatRef<f64> out_b,
+                             MutArrayRef<f64> out_intercept, MutArrayRef<f64> out_mse = {},
+                             MutArrayRef<usize> out_df = {}, Allocator* alloc = nullptr);
+
+/// Weighted IRLS + coordinate-descent regularized GLM (Normal / Binomial / Poisson).
+[[nodiscard]] Error lassoglm_ex(MatRef<f64> x, ArrayRef<f64> y, GlmFamily family,
+                                ArrayRef<f64> lambdas, const LassoOptions& opts,
+                                MutMatRef<f64> out_b, MutArrayRef<f64> out_intercept,
+                                MutArrayRef<f64> out_deviance = {},
+                                MutArrayRef<usize> out_df = {}, Allocator* alloc = nullptr);
+
 /// Cyclic coordinate-descent LASSO / elastic-net (`alpha in [0, 1]`).
 /// `x` is `n x p` column-major; `out_b` is `p x lambdas.size()` column-major; `out_intercept` has length `lambdas.size()`.
 [[nodiscard]] Error lasso(MatRef<f64> x, ArrayRef<f64> y, ArrayRef<f64> lambdas, f64 alpha,
@@ -476,7 +497,7 @@ enum class GlmLink : u8 {
 };
 
 struct GlmFitOut {
-    Array<f64> beta;      // length p = p_in + 1 (intercept first)
+    Array<f64> beta;      // length p = (add_constant ? p_in + 1 : p_in)
     f64 deviance = 0.0;
     f64 dfe = 0.0;
     f64 sfit = 0.0;
@@ -486,13 +507,17 @@ struct GlmFitOut {
     Array<f64> se;        // p
     Array<f64> coeffcorr; // p x p col-major
     Array<f64> t_stat;    // p
+    Array<f64> p_val;     // p
     Array<f64> resid;     // n
+    Array<f64> residp;    // n
+    Array<f64> residd;    // n
+    Array<f64> resida;    // n
     Array<f64> wts;       // n
 
     GlmFitOut() noexcept = default;
     explicit GlmFitOut(Allocator* alloc) noexcept
-        : beta(alloc), covb(alloc), se(alloc), coeffcorr(alloc), t_stat(alloc), resid(alloc),
-          wts(alloc) {}
+        : beta(alloc), covb(alloc), se(alloc), coeffcorr(alloc), t_stat(alloc), p_val(alloc),
+          resid(alloc), residp(alloc), residd(alloc), resida(alloc), wts(alloc) {}
 
     [[nodiscard]] MatRef<f64> covb_view() const noexcept KEEL_LIFETIMEBOUND {
         return MatRef<f64>(covb.as_ref(), beta.size(), beta.size());
@@ -501,6 +526,15 @@ struct GlmFitOut {
     [[nodiscard]] MatRef<f64> coeffcorr_view() const noexcept KEEL_LIFETIMEBOUND {
         return MatRef<f64>(coeffcorr.as_ref(), beta.size(), beta.size());
     }
+};
+
+struct GlmFitOptions {
+    bool add_constant = true;
+    bool has_estdisp = false;
+    bool estdisp_val = false;
+    ArrayRef<f64> binom_n{};
+    ArrayRef<f64> weights{};
+    ArrayRef<f64> offset{};
 };
 
 [[nodiscard]] f64 glm_link(f64 mu, GlmLink link, f64 power = 1.0) noexcept;
@@ -527,6 +561,10 @@ struct GlmValOptions {
 [[nodiscard]] Result<GlmFitOut> glmfit(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr,
                                        GlmLink link = GlmLink::Identity,
                                        Allocator* alloc = nullptr);
+
+[[nodiscard]] Result<GlmFitOut> glmfit_ex(MatRef<f64> x, ArrayRef<f64> y, GlmDist distr,
+                                          GlmLink link, const GlmFitOptions& opts,
+                                          Allocator* alloc = nullptr);
 
 [[nodiscard]] Error glmval(ArrayRef<f64> beta, MatRef<f64> x, GlmLink link,
                            MutArrayRef<f64> out_y) noexcept;
@@ -1109,10 +1147,56 @@ enum class RobustWeight : u8 {
 
 [[nodiscard]] f64 robust_default_tune(RobustWeight wt) noexcept;
 
+struct RobustFitStats {
+    f64 ols_s = 0.0;
+    f64 robust_s = 0.0;
+    f64 mad_s = 0.0;
+    f64 s = 0.0;
+    f64 dfe = 0.0;
+    f64 rtol = 0.0;
+    Array<f64> beta;
+    Array<f64> resid;
+    Array<f64> rstud;
+    Array<f64> se;
+    Array<f64> covb;      // p x p col-major
+    Array<f64> coeffcorr; // p x p col-major
+    Array<f64> t;
+    Array<f64> p;
+    Array<f64> w;
+    Array<f64> qy;
+    Array<f64> r_mat;     // p x p col-major
+    Array<f64> h;
+
+    RobustFitStats() noexcept = default;
+    explicit RobustFitStats(Allocator* alloc) noexcept
+        : beta(alloc), resid(alloc), rstud(alloc), se(alloc), covb(alloc), coeffcorr(alloc),
+          t(alloc), p(alloc), w(alloc), qy(alloc), r_mat(alloc), h(alloc) {}
+};
+
+enum class RobustCovMethod : u8 { Fmcd = 0, Ogk, OliveHawkins };
+enum class RobustCovStart : u8 { Classical = 0, MedianBall, Elemental };
+
+struct RobustCovOptions {
+    RobustCovMethod method = RobustCovMethod::Fmcd;
+    RobustCovStart start = RobustCovStart::Classical;
+    usize num_ogk_iter = 2u;
+    f64 outlier_fraction = 0.25;
+};
+
 /// IRLS robust regression `y ~ X * beta` (`x` is `n x p`, `n > p`); returns robust scale `s`.
 /// Pass `Limits<f64>::quiet_nan()` for `tune` to use the weight function's default tuning constant.
 [[nodiscard]] Result<f64> robustfit(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight, f64 tune,
                                     MutArrayRef<f64> out_beta, Allocator* alloc = nullptr);
+
+/// Full IRLS robust regression returning coefficients and all 17 diagnostic stats fields.
+[[nodiscard]] Result<RobustFitStats> robustfit_ex(MatRef<f64> x, ArrayRef<f64> y, RobustWeight weight,
+                                                  f64 tune, Allocator* alloc = nullptr);
+
+/// Robust covariance supporting FMCD, OGK (Maronna-Zamar), and Olive-Hawkins.
+[[nodiscard]] Error robustcov_ex(MatRef<f64> x, const RobustCovOptions& opts,
+                                 MutMatRef<f64> out_sigma, MutArrayRef<f64> out_mu,
+                                 MutArrayRef<f64> out_mah = {}, MutArrayRef<u8> out_outliers = {},
+                                 Allocator* alloc = nullptr);
 
 /// Concentration-step (FAST-MCD-lite) robust covariance (`x` is `n x d`, `n > d + 1`).
 [[nodiscard]] Error robustcov(MatRef<f64> x, MutMatRef<f64> out_sigma, MutArrayRef<f64> out_mu,
@@ -1697,6 +1781,11 @@ struct AdfTestResult {
                                    ArrayRef<f64> resid, f64 alpha,
                                    MutArrayRef<f64> out_delta,
                                    Allocator* alloc = nullptr);
+[[nodiscard]] Error nlpredci_delta_ex(MatRef<f64> j_or_cov, bool is_cov,
+                                      MatRef<f64> j_query, ArrayRef<f64> resid,
+                                      f64 alpha, bool obs_pred, bool simultaneous,
+                                      MutArrayRef<f64> out_delta,
+                                      Allocator* alloc = nullptr);
 
 struct FitLmOut {
     Array<f64> beta;

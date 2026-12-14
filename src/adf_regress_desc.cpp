@@ -1333,37 +1333,73 @@ Error nlparci_compute(ArrayRef<f64> beta, ArrayRef<f64> resid, MatRef<f64> j_or_
     return Error::ok();
 }
 
-Error nlpredci_delta(MatRef<f64> j_fit, MatRef<f64> j_query, ArrayRef<f64> resid, f64 alpha,
-                     MutArrayRef<f64> out_delta, Allocator* alloc) {
-    const usize n = resid.size();
-    const usize p = j_fit.cols();
+Error nlpredci_delta_ex(MatRef<f64> j_or_cov, bool is_cov, MatRef<f64> j_query, ArrayRef<f64> resid,
+                         f64 alpha, bool obs_pred, bool simultaneous, MutArrayRef<f64> out_delta,
+                         Allocator* alloc) {
+    const usize n_all = resid.size();
+    const usize p = j_query.cols();
     const usize m = j_query.rows();
-    if (n == 0u || p == 0u || j_fit.rows() != n || j_query.cols() != p || out_delta.size() != m ||
-        !(alpha > 0.0 && alpha < 1.0) || n <= p || mul_overflows(p, p) || mul_overflows(m, p)) {
+    if (n_all == 0u || p == 0u || j_query.cols() != p || out_delta.size() != m ||
+        !(alpha > 0.0 && alpha < 1.0) || mul_overflows(p, p) || mul_overflows(m, p)) {
         return Error{ErrorCode::InvalidArgument};
     }
-    if (m == 0u) return Error::ok();
+    if (is_cov) {
+        if (j_or_cov.rows() != p || j_or_cov.cols() != p) return Error{ErrorCode::InvalidArgument};
+    } else {
+        if (j_or_cov.rows() != n_all || j_or_cov.cols() != p) return Error{ErrorCode::InvalidArgument};
+    }
 
     ArenaTemp scratch = get_scratch(alloc);
     Allocator* const sa = scratch.allocator();
 
-    const f64 sse = linalg::blas::dot(n, resid.data(), resid.data());
-    const f64 mse = sse / as<f64>(n - p);
+    Array<usize> keep(sa);
+    keep.reserve(n_all);
+    for (usize i = 0u; i < n_all; ++i) {
+        if (!is_nan(resid[i])) keep.push_back(i);
+    }
+    const usize n = keep.size();
+    if (n <= p || mul_overflows(n, p)) return Error{ErrorCode::InvalidArgument};
+    if (m == 0u) return Error::ok();
 
-    Array<f64> inv_m(p * p, 0.0, sa);
-    keel::discard(inv_jtj(j_fit.data(), n, p, inv_m.data(), sa));
+    Array<f64> rc(n, 0.0, sa);
+    for (usize k = 0u; k < n; ++k) rc[k] = resid[keep[k]];
+    const f64 sse = linalg::blas::dot(n, rc.data(), rc.data());
+    const f64 dfe = as<f64>(n - p);
+    const f64 mse = sse / dfe;
 
-    Array<f64> jq_inv(m * p, 0.0, sa);
+    Array<f64> covb(p * p, 0.0, sa);
+    if (is_cov) {
+        for (usize j = 0u; j < p; ++j) {
+            for (usize i = 0u; i < p; ++i) covb[i + j * p] = j_or_cov(i, j);
+        }
+    } else {
+        Array<f64> jc(n * p, 0.0, sa);
+        for (usize k = 0u; k < n; ++k) {
+            const usize rk = keep[k];
+            for (usize j = 0u; j < p; ++j) jc[k + j * n] = j_or_cov(rk, j);
+        }
+        keel::discard(inv_jtj(jc.data(), n, p, covb.data(), sa));
+        linalg::blas::scal(p * p, mse, covb.data());
+    }
+
+    Array<f64> jq_cov(m * p, 0.0, sa);
     linalg::blas::gemm(linalg::MatrixTranspose::NoTrans, linalg::MatrixTranspose::NoTrans, m, p, p,
-                       1.0, j_query.data(), m, inv_m.data(), p, 0.0, jq_inv.data(), m);
+                       1.0, j_query.data(), m, covb.data(), p, 0.0, jq_cov.data(), m);
 
-    const f64 tcrit = t_inv(1.0 - alpha / 2.0, as<f64>(n - p));
+    const f64 pf = as<f64>(obs_pred ? (p + 1u) : p);
+    const f64 crit = simultaneous ? keel::sqrt(pf * f_inv(1.0 - alpha, pf, dfe))
+                                  : t_inv(1.0 - 0.5 * alpha, dfe);
     for (usize i = 0u; i < m; ++i) {
-        f64 var = 0.0;
-        for (usize a = 0u; a < p; ++a) var += jq_inv[a * m + i] * j_query(i, a);
-        out_delta[i] = tcrit * keel::sqrt(mse * var);
+        f64 var = obs_pred ? mse : 0.0;
+        for (usize a = 0u; a < p; ++a) var += jq_cov[a * m + i] * j_query(i, a);
+        out_delta[i] = crit * keel::sqrt(max(0.0, var));
     }
     return Error::ok();
+}
+
+Error nlpredci_delta(MatRef<f64> j_fit, MatRef<f64> j_query, ArrayRef<f64> resid, f64 alpha,
+                     MutArrayRef<f64> out_delta, Allocator* alloc) {
+    return nlpredci_delta_ex(j_fit, false, j_query, resid, alpha, false, false, out_delta, alloc);
 }
 
 // ============================================================================
