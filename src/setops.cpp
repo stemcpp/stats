@@ -10,6 +10,7 @@
 #include "keel/hash_set.h"
 #include "keel/math.h"
 #include "keel/memory.h"
+#include "keel/radix_sort.h"
 #include "keel/string.h"
 
 using namespace keel;
@@ -141,10 +142,10 @@ Array<f64> unique_f64(ArrayRef<f64> x, bool stable, Allocator* alloc) {
     if (n == 0u) return out;
 
     ArenaTemp scratch = get_scratch(alloc);
-    HashSet<f64> seen(scratch.allocator());
-    seen.reserve(n / 2u + 1u);
 
     if (stable) {
+        HashSet<f64> seen(scratch.allocator());
+        seen.reserve(n / 2u + 1u);
         out.reserve(n);
         for (usize i = 0u; i < n; ++i) {
             if (is_nan(x[i])) {
@@ -156,21 +157,25 @@ Array<f64> unique_f64(ArrayRef<f64> x, bool stable, Allocator* alloc) {
         return out;
     }
 
-    usize nan_count = 0u;
+    MutArrayRef<f64> buf = scratch.alloc_slice<f64>(n, kCacheLineSize);
     for (usize i = 0u; i < n; ++i) {
-        if (is_nan(x[i])) {
-            ++nan_count;
-        } else {
-            seen.insert(x[i]);
+        const f64 v = x[i];
+        buf[i] = (v == 0.0) ? 0.0 : v;
+    }
+    radix_sort<f64>(buf.data(), n, false, RadixNanOrder::Last, scratch.allocator());
+
+    usize uniq = 1u;
+    for (usize i = 1u; i < n; ++i) {
+        if (is_nan(buf[i]) || buf[i] != buf[i - 1u]) {
+            ++uniq;
         }
     }
-    out.reserve(seen.size() + nan_count);
-    for (f64 v : seen) {
-        out.push_back(v);
-    }
-    keel::sort(out.begin(), out.end());
-    for (usize i = 0u; i < nan_count; ++i) {
-        out.push_back(kNaN);
+    out.resize_uninit(uniq);
+    usize w = 0u;
+    for (usize i = 0u; i < n; ++i) {
+        if (i == 0u || is_nan(buf[i]) || buf[i] != buf[i - 1u]) {
+            out[w++] = is_nan(buf[i]) ? kNaN : buf[i];
+        }
     }
     return out;
 }

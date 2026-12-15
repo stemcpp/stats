@@ -384,8 +384,15 @@ f64 normal_range_cdf(f64 w, usize k) noexcept {
         }
         return s * half;
     };
-    return min(1.0, max(0.0, kd * (quad16(-8.5, -4.5) + quad16(-4.5, -1.5) + quad16(-1.5, 2.0) +
-                                   quad16(2.0, 5.5))));
+    const f64 z_lo = -12.0;
+    const f64 z_hi = max(12.0, w + 8.0);
+    f64 tot = 0.0;
+    const i32 panels = 16;
+    const f64 step = (z_hi - z_lo) / as<f64>(panels);
+    for (i32 p = 0; p < panels; ++p) {
+        tot += quad16(z_lo + as<f64>(p) * step, z_lo + as<f64>(p + 1) * step);
+    }
+    return min(1.0, max(0.0, kd * tot));
 }
 
 f64 normal_range_sf(f64 w, usize k) noexcept {
@@ -430,7 +437,7 @@ f64 normal_range_sf(f64 w, usize k) noexcept {
     const f64 z_lo = -12.0;
     const f64 z_hi = max(12.0, w + 12.0);
     f64 tot = 0.0;
-    const i32 panels = 8;
+    const i32 panels = 16;
     const f64 step = (z_hi - z_lo) / as<f64>(panels);
     for (i32 p = 0; p < panels; ++p) {
         tot += quad16(z_lo + as<f64>(p) * step, z_lo + as<f64>(p + 1) * step);
@@ -1599,13 +1606,14 @@ f64 studentized_range_cdf(f64 q, usize k, f64 df) noexcept {
         }
         return s * half;
     };
-    const f64 spread = 10.0 / keel::sqrt(max(0.5, df));
+    const f64 spread = 12.0 / keel::sqrt(max(0.5, df));
     const f64 u_min = max(1e-7, 1.0 - spread);
     const f64 u_max = 1.0 + spread;
     f64 total = 0.0;
-    const f64 step_lo = (1.0 - u_min) / 4.0;
-    const f64 step_hi = (u_max - 1.0) / 4.0;
-    for (i32 p = 0; p < 4; ++p) {
+    const i32 panels = 16;
+    const f64 step_lo = (1.0 - u_min) / as<f64>(panels);
+    const f64 step_hi = (u_max - 1.0) / as<f64>(panels);
+    for (i32 p = 0; p < panels; ++p) {
         total += quad16(u_min + as<f64>(p) * step_lo, u_min + as<f64>(p + 1) * step_lo);
         total += quad16(1.0 + as<f64>(p) * step_hi, 1.0 + as<f64>(p + 1) * step_hi);
     }
@@ -1650,13 +1658,14 @@ f64 studentized_range_sf(f64 q, usize k, f64 df) noexcept {
         }
         return s * half;
     };
-    const f64 spread = 10.0 / keel::sqrt(max(0.5, df));
+    const f64 spread = 12.0 / keel::sqrt(max(0.5, df));
     const f64 u_min = max(1e-7, 1.0 - spread);
     const f64 u_max = 1.0 + spread;
     f64 total = 0.0;
-    const f64 step_lo = (1.0 - u_min) / 8.0;
-    const f64 step_hi = (u_max - 1.0) / 8.0;
-    for (i32 p = 0; p < 8; ++p) {
+    const i32 panels = 16;
+    const f64 step_lo = (1.0 - u_min) / as<f64>(panels);
+    const f64 step_hi = (u_max - 1.0) / as<f64>(panels);
+    for (i32 p = 0; p < panels; ++p) {
         total += quad16(u_min + as<f64>(p) * step_lo, u_min + as<f64>(p + 1) * step_lo);
         total += quad16(1.0 + as<f64>(p) * step_hi, 1.0 + as<f64>(p + 1) * step_hi);
     }
@@ -1679,14 +1688,14 @@ f64 studentized_range_inv(f64 p, usize k, f64 df) noexcept {
         lo = hi;
         hi *= 2.0;
     }
-    for (i32 iter = 0; iter < 60; ++iter) {
+    for (i32 iter = 0; iter < 80; ++iter) {
         const f64 mid = 0.5 * (lo + hi);
         if (studentized_range_cdf(mid, k, df) < p) {
             lo = mid;
         } else {
             hi = mid;
         }
-        if (hi - lo <= 1e-12 * max(1.0, mid)) {
+        if (hi - lo <= 1e-14 * max(1.0, mid)) {
             break;
         }
     }
