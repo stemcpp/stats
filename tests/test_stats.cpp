@@ -691,8 +691,10 @@ void test_ranks_outliers_smoothing_qmc_kmeans() {
     auto klu = st::corr_kendall_exact_lu(1.0, 5);
     check(klu.is_ok(), "kendall exact ok");
     check_near(klu.value().lower, 1.0 / 120.0, 1e-12, "kendall exact tau=1 n=5");
-    const f64 sp_p = st::corr_spearman_no_ties_pval(st::CorrTail::Both, 0.9, 15).value();
-    check(sp_p > 0.0 && sp_p < 0.002, "spearman AS89");
+    const f64 sp_p = st::corr_spearman_no_ties_pval(st::CorrTail::Both, 0.75, 15).value();
+    check_near(sp_p, 0.00190680714071311, 1e-12, "spearman AS89");
+    const f64 sp_tail = st::corr_spearman_no_ties_pval(st::CorrTail::Both, 0.9, 15).value();
+    check_near(sp_tail, 0.0, 1e-15, "spearman AS89 extreme tail clamp");
 
     // 3. grubbs & gesd outliers
     const f64 ox[10] = {1, 2, 1.5, 1.2, 1.8, 1.4, 1.6, 1.3, 1.7, 50.0};
@@ -2297,8 +2299,12 @@ void test_wave5_2_extracts() {
         check_near(f_inf2.mean, 1.6, 1e-12, "ncf_stat nu2=inf mean");
         check_near(f_inf2.var, 0.88, 1e-12, "ncf_stat nu2=inf var");
 
-        const auto f_bad = st::ncf_stat(5.0, 10.0, -1.0);
-        check(is_nan(f_bad.mean) && is_nan(f_bad.var), "ncf_stat neg delta -> NaN");
+        const auto f_neg = st::ncf_stat(5.0, 10.0, -1.0);
+        check_near(f_neg.mean, 1.0, 1e-12, "ncf_stat neg delta mean");
+        check_near(f_neg.var, 5.0 / 6.0, 1e-12, "ncf_stat neg delta var");
+
+        const auto f_bad = st::ncf_stat(5.0, 10.0, Limits<f64>::quiet_nan());
+        check(is_nan(f_bad.mean) && is_nan(f_bad.var), "ncf_stat nan delta -> NaN");
     }
 
     // 2. Correlation p-value, Fisher-z CI, and matrix helper
