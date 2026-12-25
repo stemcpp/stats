@@ -213,72 +213,6 @@ bool invert_row_major(ArrayRef<f64> c, usize d, Array<f64>& out, Allocator* allo
     return true;
 }
 
-void compute_leverage(const f64* x, usize n, usize p, Array<f64>& h, Allocator* alloc) {
-    ArenaTemp scratch = get_scratch(alloc);
-    Array<f64> xtx(p * p, 0.0, scratch.allocator());
-    for (usize j = 0; j < p; ++j) {
-        for (usize k = 0; k < p; ++k) {
-            f64 s = 0.0;
-            for (usize i = 0; i < n; ++i) {
-                s += x[j * n + i] * x[k * n + i];
-            }
-            xtx[j * p + k] = s;
-        }
-    }
-    Array<f64> inv(p * p, 0.0, scratch.allocator());
-    for (usize i = 0; i < p; ++i) {
-        inv[i * p + i] = 1.0;
-    }
-    for (usize col = 0; col < p; ++col) {
-        usize piv = col;
-        f64 best = keel::abs(xtx[col * p + col]);
-        for (usize r = col + 1; r < p; ++r) {
-            const f64 v = keel::abs(xtx[r * p + col]);
-            if (v > best) {
-                best = v;
-                piv = r;
-            }
-        }
-        if (piv != col) {
-            for (usize c = 0; c < p; ++c) {
-                swap(xtx[col * p + c], xtx[piv * p + c]);
-                swap(inv[col * p + c], inv[piv * p + c]);
-            }
-        }
-        const f64 d = xtx[col * p + col];
-        const f64 invd = (d != 0.0) ? (1.0 / d) : 0.0;
-        for (usize c = 0; c < p; ++c) {
-            xtx[col * p + c] *= invd;
-            inv[col * p + c] *= invd;
-        }
-        for (usize r = 0; r < p; ++r) {
-            if (r == col) {
-                continue;
-            }
-            const f64 f = xtx[r * p + col];
-            if (f == 0.0) {
-                continue;
-            }
-            for (usize c = 0; c < p; ++c) {
-                xtx[r * p + c] -= f * xtx[col * p + c];
-                inv[r * p + c] -= f * inv[col * p + c];
-            }
-        }
-    }
-    h.assign(n, 0.0);
-    for (usize i = 0; i < n; ++i) {
-        f64 s = 0.0;
-        for (usize j = 0; j < p; ++j) {
-            f64 t = 0.0;
-            for (usize k = 0; k < p; ++k) {
-                t += inv[j * p + k] * x[k * n + i];
-            }
-            s += x[j * n + i] * t;
-        }
-        h[i] = min(0.9999, s);
-    }
-}
-
 void mean_cov_subset(const f64* x, usize n_orig, usize d, ArrayRef<usize> keep, Array<f64>& mu,
                      Array<f64>& cov, Allocator* alloc) {
     const usize k = keep.size();
@@ -332,21 +266,6 @@ void residualise_col(const f64* c_mat, usize n, usize p, const f64* mm, const f6
         }
         out[k] = wcol[k] - pred;
     }
-}
-
-f64 pearson_centered(const f64* a, const f64* b, usize n) noexcept {
-    f64 sab = 0.0;
-    f64 saa = 0.0;
-    f64 sbb = 0.0;
-    for (usize k = 0; k < n; ++k) {
-        sab += a[k] * b[k];
-        saa += a[k] * a[k];
-        sbb += b[k] * b[k];
-    }
-    if (saa <= 0.0 || sbb <= 0.0) {
-        return Limits<f64>::quiet_nan();
-    }
-    return sab / keel::sqrt(saa * sbb);
 }
 
 constexpr f64 kGl16X[8] = {

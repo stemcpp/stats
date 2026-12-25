@@ -382,38 +382,6 @@ void spearman_full_mat(MatRef<f64> x, MatRef<f64> y, bool corr_xx, CorrTail tail
     }
 }
 
-[[nodiscard]] bool solve_dense_row(f64* a, f64* b, usize n) noexcept {
-    for (usize col = 0u; col < n; ++col) {
-        usize piv = col;
-        f64 best = keel::abs(a[col * n + col]);
-        for (usize r = col + 1u; r < n; ++r) {
-            const f64 v = keel::abs(a[r * n + col]);
-            if (v > best) {
-                best = v;
-                piv = r;
-            }
-        }
-        if (!(best >= 1e-294)) return false;
-        if (piv != col) {
-            for (usize c = 0u; c < n; ++c) swap(a[col * n + c], a[piv * n + c]);
-            swap(b[col], b[piv]);
-        }
-        const f64 d = a[col * n + col];
-        for (usize r = col + 1u; r < n; ++r) {
-            const f64 f = a[r * n + col] / d;
-            if (f == 0.0) continue;
-            for (usize c = col; c < n; ++c) a[r * n + c] -= f * a[col * n + c];
-            b[r] -= f * b[col];
-        }
-    }
-    for (usize i = n; i-- > 0u;) {
-        f64 s = b[i];
-        for (usize c = i + 1u; c < n; ++c) s -= a[i * n + c] * b[c];
-        b[i] = s / a[i * n + i];
-    }
-    return true;
-}
-
 template <typename T>
 [[nodiscard]] inline T t_quiet_nan() noexcept {
     return Limits<T>::quiet_nan();
@@ -822,51 +790,6 @@ Error corrcoef_matrix_impl(MatRef<T> x, bool omit_rows, MutMatRef<T> out_r, Allo
         }
     }
     return Error::ok();
-}
-
-[[nodiscard]] f64 slice_std_sample(const f64* x, usize n) noexcept {
-    if (n < 2u) return 0.0;
-    const f64 m = slice_mean(x, n);
-    f64 s = 0.0;
-    for (usize i = 0u; i < n; ++i) {
-        const f64 d = x[i] - m;
-        s += d * d;
-    }
-    return keel::sqrt(s / as<f64>(n - 1u));
-}
-
-[[nodiscard]] f64 slice_median(ArrayRef<f64> src, Allocator* sa) {
-    const usize n = src.size();
-    if (n == 0u) return 0.0;
-    Array<f64> v(src, sa);
-    keel::sort(v.begin(), v.end());
-    return (n & 1u) ? v[n / 2u] : (0.5 * (v[n / 2u - 1u] + v[n / 2u]));
-}
-
-[[nodiscard]] f64 slice_iqr(ArrayRef<f64> src, Allocator* sa) {
-    const usize n = src.size();
-    if (n < 2u) return 0.0;
-    Array<f64> v(src, sa);
-    keel::sort(v.begin(), v.end());
-    auto q = [&](f64 pfrac) noexcept -> f64 {
-        const f64 pos = pfrac * as<f64>(n) - 0.5;
-        if (pos <= 0.0) return v[0];
-        if (pos >= as<f64>(n - 1u)) return v[n - 1u];
-        const f64 fl = keel::floor(pos);
-        const usize lo = as<usize>(fl);
-        const f64 frac = pos - fl;
-        return v[lo] * (1.0 - frac) + v[lo + 1u] * frac;
-    };
-    return q(0.75) - q(0.25);
-}
-
-[[nodiscard]] f64 slice_mad(ArrayRef<f64> src, Allocator* sa) {
-    const usize n = src.size();
-    if (n == 0u) return 0.0;
-    const f64 med = slice_median(src, sa);
-    Array<f64> dev(n, 0.0, sa);
-    for (usize i = 0u; i < n; ++i) dev[i] = keel::abs(src[i] - med);
-    return slice_median(dev.as_ref(), sa);
 }
 
 } // namespace
